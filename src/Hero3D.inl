@@ -86,9 +86,24 @@ void Renderer::LoadHero() {
     TraceLog(LOG_INFO, "HERO: %d bones, %d anims, %d parts", nb, (int)heroAnims.size(), (int)heroM.size());
 }
 
+// front edge (z) of the platform at a tile, matching how Build() dressed it: a branch, a treehouse deck or a shelf fungus
+float Renderer::PlatformFrontZ(const Game& g, int col, int row, float px) const {   // px: world x (units)
+    const world::Level& L = g.lvl;
+    for (const auto& t : L.climbs) if (col >= t.cx - 7 && col <= t.cx + 7 && row >= t.topRow && row < t.groundRow) return -0.15f;   // climbing-tree branch
+    int x = col, xe = col;
+    while (x > 0 && L.At(x - 1, row) == world::Platform) --x;
+    while (xe + 1 < L.w && L.At(xe + 1, row) == world::Platform) ++xe;
+    float kind = H(x * 131 + row, 7);
+    if (kind < 0.34f) return -0.15f;                              // mossy branch (tube centred near z -0.35)
+    if (kind < 0.67f) return 0.48f;                               // treehouse deck boards
+    const float mid = (x + xe + 1) * 0.5f, rx = (xe + 1 - x) * 0.5f + 0.25f;   // shelf fungus: an ellipse in x-z
+    float u = std::clamp((px - mid) / rx, -0.97f, 0.97f);
+    return -1.85f + 2.75f * std::sqrt(1 - u * u) - 0.1f;
+}
+
 Matrix Renderer::HeroRoot(const Game& g) const {
     const Player& p = g.pl;
-    Vector3 feet = W(p.box.x + p.box.w / 2, p.box.y + p.box.h);
+    Vector3 feet = Vector3Add(W(p.box.x + p.box.w / 2, p.box.y + p.box.h), p.hanging ? heroHangOff : Vector3{ 0, 0, 0 });
     return MatrixMultiply(MatrixMultiply(MatrixScale(HERO_SCALE, HERO_SCALE, HERO_SCALE), MatrixRotateY((playerYaw + heroYawOff) * DEG2RAD)), MatrixTranslate(feet.x, feet.y, feet.z));
 }
 
@@ -96,13 +111,14 @@ void Renderer::UpdateHero(const Game& g) {
     const Player& p = g.pl;
     const int nb = (int)heroBones.size();
     const float dt = frameDt;
-    playerYaw += ((p.facing > 0 ? -20.0f : 200.0f) - playerYaw) * std::min(1.0f, dt * 14);
+    const float yawT = p.hanging && p.hangUnder ? (p.facing > 0 ? -55.0f : 235.0f) : (p.facing > 0 ? -20.0f : 200.0f);   // hanging below: turn toward the camera
+    playerYaw += (yawT - playerYaw) * std::min(1.0f, dt * 14);
 
     // ---- choose the clip: name, and either a progress (0..1, one-shot) or a looping playback rate
     const char* clip = "Idle_Loop"; float prog = -1, rate = 1, a0 = 0, a1 = 1, fade = 0.12f;
     const bool moving = p.onGround && std::fabs(p.vel.x) > 20;
     const bool bowOn = p.drawing || p.bowAnim > 0;
-    if (p.hanging) { clip = "Jump_Loop"; prog = 0.3f; }
+    if (p.hanging) { clip = "Idle_Loop"; rate = 0.5f; }         // legs dangle; the arms are set by IK below
     else if (p.pullT > 0) { clip = "Jump_Start"; prog = 1.0f - p.pullT / 0.22f; a0 = 0.3f; a1 = 0.8f; fade = 0.06f; }
     else if (p.rollT > 0) { clip = "Roll"; prog = 1.0f - p.rollT / 0.30f; a0 = 0.08f; a1 = 0.72f; fade = 0.05f; }
     else if (p.attackT > 0) {
@@ -213,12 +229,37 @@ void Renderer::UpdateHero(const Game& g) {
         Vector3 handT = Vector3Subtract(heroNockM, Vector3Scale(aim, 0.05f));
         TwoBone("upperarm_r", "lowerarm_r", "hand_r", handT, { -1, 0.2f, -0.6f });
     }
-    if (p.hanging) {                                    // both arms straight up to the ledge
-        AimBone("upperarm_l", "lowerarm_l", { 0.15f, 1, 0.25f }, 1);
-        AimBone("upperarm_r", "lowerarm_r", { -0.15f, 1, 0.25f }, 1);
-        AimBone("lowerarm_l", "hand_l", { 0.1f, 1, 0.2f }, 1);
-        AimBone("lowerarm_r", "hand_r", { -0.1f, 1, 0.2f }, 1);
-    }
+    if (p.hanging) {                                    // hands grip the edge; body hangs just below/in front of it
+        const float T = (float)world::TILE;
+        const int row = (int)(p.hangTop / T + 0.5f);
+        float gx, gz;
+        if (p.hangUnder) {                               // under a platform: in front of its front edge, gripping that edge
+            gx = p.box.x + p.box.w / 2;
+            float front = PlatformFrontZ(g, p.hangCol, row, gx / T);
+            heroHangOff = { 0, 0, front + 0.3f };
+            gz = front - 0.06f;
+        } else {                                         // at a ledge's side: hands on the corner
+            heroHangOff = { 0, 0, 0 };
+            gx = p.facing > 0 ? p.hangCol * T + 7 : (p.hangCol + 1) * T - 7;
+            gz = g.lvl.At(p.hangCol, row) == world::Platform ? std::min(0.05f, PlatformFrontZ(g, p.hangCol, row, gx / T) - 0.3f) : 0.05f;
+            heroHangOff = { 0, 0, std::min(0.0f, gz + 0.25f) };   // shelf tips curve away from the camera: hang beside the tip, not in mid-air
+        }
+        const Vector3 grip = W(gx, p.hangTop - 3, gz);          // fists close over the top of the edge
+        const float reach = (Vector3Distance(Pos("upperarm_l"), Pos("lowerarm_l")) + Vector3Distance(Pos("lowerarm_l"), Pos("hand_l"))) * HERO_SCALE;
+        // drop the body so the shoulders sit just under the grip (arms almost straight)
+        Vector3 sh = Vector3Scale(Vector3Add(Pos("upperarm_l"), Pos("upperarm_r")), 0.5f);
+        Vector3 shW = Vector3Transform(sh, HeroRoot(g));
+        heroHangOff.y = std::clamp(grip.y - 0.92f * reach - shW.y, -0.6f, 0.6f);
+        const Matrix inv = MatrixInvert(HeroRoot(g));
+        const Vector3 side = Vector3Normalize(Vector3Subtract(Vector3Transform({ 1, 0, 0 }, HeroRoot(g)), Vector3Transform({ 0, 0, 0 }, HeroRoot(g))));   // model +X in world
+        for (int s2 = 0; s2 < 2; ++s2) {
+            const float k = s2 ? -1.0f : 1.0f;        // l: model +X side
+            Vector3 tW = Vector3Add(grip, Vector3Scale(side, 0.13f * k));
+            Vector3 tM = Vector3Transform(tW, inv);
+            if (s2 == 0) TwoBone("upperarm_l", "lowerarm_l", "hand_l", tM, { 0.6f, 0, -0.4f });
+            else TwoBone("upperarm_r", "lowerarm_r", "hand_r", tM, { -0.6f, 0, -0.4f });
+        }
+    } else heroHangOff = {};
 
     // ---- push the pose into every part and skin it on the CPU
     for (size_t m = 0; m < heroM.size(); ++m) {
@@ -245,7 +286,7 @@ void Renderer::DrawHero(const Game& g) {
     const bool bowOn = !attacking && (p.drawing || p.bowAnim > 0);
     Matrix handR = BoneW("hand_r"), handL = BoneW("hand_l");
     Matrix sword;
-    if (bowOn) sword = MatrixMultiply(MatrixMultiply(MatrixMultiply(MatrixScale(ws, ws, ws), MatrixRotateZ(-150 * DEG2RAD)), MatrixTranslate(0.17f, 0.02f, -0.1f)), BoneW("pelvis"));
+    if (bowOn || p.hanging || p.pullT > 0) sword = MatrixMultiply(MatrixMultiply(MatrixMultiply(MatrixScale(ws, ws, ws), MatrixRotateZ(-150 * DEG2RAD)), MatrixTranslate(0.17f, 0.02f, -0.1f)), BoneW("pelvis"));
     else sword = MatrixMultiply(MatrixMultiply(MatrixMultiply(MatrixScale(ws, ws, ws), MatrixRotateX(-90 * DEG2RAD)), MatrixTranslate(0.0f, 0.09f, 0.02f)), handR);
     Part(pm[PM_SWORD], sword, tint, attacking && !hurt ? 1.15f : 0);
 

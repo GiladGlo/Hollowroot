@@ -1264,7 +1264,7 @@ void Renderer::Build(const Game& g) {
             Vector3 b = W(g.remains.x, g.remains.y, -1.15f);
             const int sd = (int)g.remains.x * 7 + 3;
             BuildRemains(mb, b, g.remainsFacing, sd);
-            BushCards(tm.leaf, pal, { b.x - 0.35f * g.remainsFacing, b.y, 0.15f }, 1.05f, sd + 1);
+            BushCards(tm.leaf, pal, { b.x - 0.45f * g.remainsFacing, b.y, 0.15f }, 0.85f, sd + 1);
             BushCards(tm.leaf, pal, { b.x + 0.85f * g.remainsFacing, b.y, -0.25f }, 0.8f, sd + 2);
             Fern(mb, { b.x + 0.2f, b.y, -0.35f }, 0.8f, pal.leaf[1], sd + 3);
             Fern(mb, { b.x - 0.9f, b.y, -0.55f }, 0.7f, pal.leaf[2], sd + 4);
@@ -1502,6 +1502,8 @@ void Renderer::SetupFrame(const Game& g) {
     lights.clear();
     if (g.state != State::Title) {
         lights.push_back({ Vector3Add(W(g.lvl.exit.x, g.lvl.exit.y), { 0, 1.1f, 0.6f }), 7.5f, { 0.65f, 0.4f, 1.0f }, 1.8f });
+        if (g.remainsOk && !g.remainsFound)                   // the wisp's cold light just picks out the bones
+            lights.push_back({ W(g.remains.x, g.remains.y - 26, -0.7f), 3.2f, { 0.6f, 0.8f, 1.0f }, 0.55f + 0.2f * std::sin(g.time * 1.7f) });
         lights.push_back({ W(g.campfire.x, g.campfire.y - 20, 0.2f), 7.0f, { 1.0f, 0.6f, 0.25f },
                            2.2f + 0.35f * std::sin(g.time * 17) + 0.2f * std::sin(g.time * 29) });   // flickering campfire
         Vector3 pp = W(g.pl.box.x + g.pl.box.w / 2, g.pl.box.y);
@@ -1677,6 +1679,13 @@ void Renderer::DrawFx(const Game& g) {
             Vector3 b = W(g.remains.x, g.remains.y, -1.15f);
             Vector3 sat = { b.x + d * 0.1f, b.y + 0.07f, b.z + 0.72f };
             if (!g.remainsFound) {
+                // a faint will-o'-the-wisp lingers over the bones: drifts slowly, breathes in and out, sheds a few motes
+                float t = g.time * 0.6f;
+                Vector3 wisp = { b.x + 0.35f * std::sin(t) + 0.12f * std::sin(t * 2.7f), b.y + 0.85f + 0.18f * std::sin(t * 1.3f), b.z + 0.25f + 0.2f * std::cos(t * 0.8f) };
+                float breathe = 0.55f + 0.45f * std::sin(g.time * 1.7f);
+                glows.push_back({ wisp, 0.16f + 0.06f * breathe, { 190, 230, 255, (unsigned char)(70 + 60 * breathe) } });
+                glows.push_back({ wisp, 0.5f, { 120, 180, 255, (unsigned char)(14 + 12 * breathe) } });
+                if (!shadowPass && FR(0, 1) < frameDt * 3) SpawnFlame(Vector3Add(wisp, { FR(-0.1f, 0.1f), FR(-0.05f, 0.05f), FR(-0.1f, 0.1f) }), { FR(-0.1f, 0.1f), FR(-0.15f, 0.05f), 0 }, FR(1.2f, 1.8f), 0.035f, 7, { 200, 235, 255, 255 });
                 Part(sphere, Box({ 0.24f, 0.15f, 0.17f }, sat), { 104, 70, 40, 255 });
                 Part(sphere, Box({ 0.2f, 0.05f, 0.15f }, { sat.x, sat.y + 0.07f, sat.z }), { 86, 56, 32, 255 });          // flap
                 Part(sphere, Box({ 0.035f, 0.035f, 0.02f }, { sat.x, sat.y + 0.04f, sat.z + 0.085f }), { 200, 170, 80, 255 }, 0.4f);   // brass buckle

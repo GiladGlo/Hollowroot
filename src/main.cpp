@@ -1,6 +1,7 @@
 #include <cstdarg>
 // Hollowroot - entry point. `Hollowroot --selftest` runs headless checks (no window).
 #include "Game.h"
+#include "Audio.h"
 #include "Render3D.h"
 #include <algorithm>
 #include <cmath>
@@ -124,7 +125,9 @@ int main(int argc, char** argv) {
     game.Init();
     game.allSpells = spells;
     Renderer renderer;
+    Audio audio;
     renderer.Init();
+    audio.Init();
     for (int i = 1; i < argc; ++i) if (std::strcmp(argv[i], "--nort") == 0) renderer.rtFx = false;   // ray-traced-style effects off
     for (int i = 1; i + 1 < argc; ++i) if (std::strcmp(argv[i], "--heroyaw") == 0) renderer.heroYawOff = (float)std::atof(argv[i + 1]);   // debug: hero model yaw offset
     if (bake) { renderer.BakePoseRefs(game, "assets/pose_refs"); renderer.Unload(); CloseWindow(); return 0; }
@@ -151,6 +154,8 @@ int main(int argc, char** argv) {
         if (IsKeyPressed(KEY_F11) || ((IsKeyDown(KEY_LEFT_ALT) || IsKeyDown(KEY_RIGHT_ALT)) && IsKeyPressed(KEY_ENTER))) ToggleBorderlessWindowed();
         float dt = std::min(GetFrameTime(), 1.0f / 30.0f);
         game.Update(dt);
+        audio.master = game.volume;
+        audio.Update(game, dt);
         if (shot && castK >= 0 && frame + (castLead >= 0 ? castLead : castK == 0 ? 14 : castK == 3 ? 10 : castK == 4 ? 26 : 4) == shotFrame) {
             if (castK == 5) game.DebugBoom(); else game.DebugCast(castK == 4 ? 0 : castK);   // 4 = firebolt, captured later (impact)
         }
@@ -192,6 +197,7 @@ int main(int argc, char** argv) {
         if (shot && frame > shotFrame) break;
     }
     renderer.Unload();
+    audio.Unload();
     CloseWindow();
     return 0;
 }

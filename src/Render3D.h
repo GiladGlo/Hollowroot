@@ -183,6 +183,8 @@ private:
     std::vector<Transform*> heroFramePtr;
     std::string heroAnimName; float heroAnimT = 0, heroFadeT = 0.12f;
     std::vector<std::pair<Vector3, Vector3>> heroTrail;
+    Vector3 heroHangOff{};                                  // visual offset while hanging (in front of the platform, arms reaching)
+    float PlatformFrontZ(const Game& g, int col, int row, float px) const;
     Vector3 heroAimM{ 0, 0, 1 }, heroGripM{}, heroNockM{}; float heroPull = 0;
     void LoadHero();
     void UpdateHero(const Game& g);

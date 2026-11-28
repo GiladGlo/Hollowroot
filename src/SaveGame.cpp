@@ -133,7 +133,8 @@ void Game::OpenSlots(bool saving) {
 
 void Game::UpdateSlots(float dt) {
     slotFlash = std::max(0.0f, slotFlash - dt);
-    if (IsKeyPressed(KEY_ESCAPE) || IsKeyPressed(KEY_BACKSPACE)) { state = slotReturn; return; }
+    if (IsKeyPressed(KEY_ESCAPE) || IsKeyPressed(KEY_BACKSPACE)) { state = slotReturn; SfxUi("ui_back", 0.6f); return; }
+    const int prevSel = slotSel;
     if (IsKeyPressed(KEY_UP) || IsKeyPressed(KEY_W)) { slotSel = (slotSel + NSLOT - 1) % NSLOT; slotConfirm = -1; }
     if (IsKeyPressed(KEY_DOWN) || IsKeyPressed(KEY_S)) { slotSel = (slotSel + 1) % NSLOT; slotConfirm = -1; }
     for (int k = 0; k < NSLOT; ++k) if (IsKeyPressed(KEY_ONE + k)) { slotSel = k; slotConfirm = -1; }
@@ -143,15 +144,16 @@ void Game::UpdateSlots(float dt) {
         if (CheckCollisionPointRec(m, SlotRect(i))) {
             if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) { if (slotSel != i) slotConfirm = -1; slotSel = i; act = true; }
         }
+    if (slotSel != prevSel) SfxUi("ui_move", 0.6f);
     if (!act) return;
     if (slotSaving) {
-        if (slots[slotSel].used && slotConfirm != slotSel) { slotConfirm = slotSel; return; }   // overwrite needs a second press
-        if (SaveSlot(slotSel)) { Notice(TextFormat("Saved to slot %d", slotSel + 1), { 255, 200, 120, 255 }); state = State::Playing; }
+        if (slots[slotSel].used && slotConfirm != slotSel) { slotConfirm = slotSel; SfxUi("ui_error", 0.5f); return; }   // overwrite needs a second press
+        if (SaveSlot(slotSel)) { SfxUi("ui_ok", 0.8f); Notice(TextFormat("Saved to slot %d", slotSel + 1), { 255, 200, 120, 255 }); state = State::Playing; }
         else Notice("Could not write the save file", { 255, 90, 90, 255 });
         slotConfirm = -1;
     } else {
-        if (!slots[slotSel].used) { slotFlash = 0.4f; return; }
-        if (!LoadSlot(slotSel)) slotFlash = 0.4f;
+        if (!slots[slotSel].used) { slotFlash = 0.4f; SfxUi("ui_error", 0.6f); return; }
+        if (!LoadSlot(slotSel)) { slotFlash = 0.4f; SfxUi("ui_error", 0.6f); } else SfxUi("ui_ok", 0.8f);
     }
 }
 
@@ -254,6 +256,7 @@ bool Game::NearRemains() const {
 void Game::SearchRemains() {
     remainsFound = true;
     const world::Vec at = { remains.x, remains.y - 14 };
+    SfxUi("coins", 0.8f); SfxUi("ui_open", 0.5f);
     const int xp = 50 + 35 * depth;
     for (int k = 0; k < 6; ++k) { Orb o; o.pos = at; o.vel = { rng.Float(-130, 130), rng.Float(-300, -160) }; o.xp = xp / 6; orbs.push_back(o); }
     // one keepsake: a spell scroll (new spell, or a rank the hero's level allows), else an attribute point, else restoration

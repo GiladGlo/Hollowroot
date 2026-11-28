@@ -36,6 +36,7 @@ struct Player {
     float mana = 50, spellCd[NSPELL] = {}, castT = 0;
     int spellRank[NSPELL] = {}, castSpell = -1;
     int slot[NSPELL] = { 0, 1, 2, 3 };                     // key 1-4 -> spell (re-arranged on the character screen)
+    float stepDist = 0;                                    // distance since the last footstep sound
     bool hangUnder = false;                                // hanging below a branch (Down on a branch) rather than at a ledge's side
     float peakY = 0, rollBuf = 0, novaT = 0;
     float exhaustT = 0;                                    // out of stamina: slow, no attacks / rolls / sprint / grabs
@@ -60,7 +61,7 @@ struct Enemy {
     float stunT = 0, bleedT = 0, bleedDps = 0;              // rank 5: lightning stun, thorned roots bleed
     bool flying = false;                                      // the nest guardian bird
     int kind = 0;                                             // 0 wolf, 1 goblin rock-thrower
-    float throwCd = 0;                                        // goblin: time until the next throw
+    float throwCd = 0, voiceT = 0;                            // voiceT: time until this enemy may growl / grunt again                                        // goblin: time until the next throw
     int home = -1, bstate = 0;                                // home = climbing tree index; bstate 0 circle, 1 wind-up, 2 dive, 3 return
     float orbitA = 0, bt = 0, bcd = 0;
 };
@@ -79,11 +80,18 @@ struct Particle { world::Vec pos, vel; float life = 0, maxLife = 1, size = 2; Co
 
 class Game {
     friend class Renderer;
+    friend class Audio;
 public:
     void Init();
     void Update(float dt);
     void DrawOverlay();   // HUD + menus into the active VW x VH target (world is drawn by Renderer)
     bool wantQuit = false;
+    // ---- sound requests for the audio module (consumed each frame)
+    struct SfxReq { std::string name; float x = 0, y = 0, vol = 1, pitch = 1; bool positional = true; };
+    std::vector<SfxReq> sfxQueue;
+    float volume = 0.8f;                                     // master volume (pause menu: - / =)
+    void Sfx(const char* n, world::Vec at, float vol = 1, float pitch = 1) { if (sfxQueue.size() < 48) sfxQueue.push_back({ n, at.x, at.y, vol, pitch, true }); }
+    void SfxUi(const char* n, float vol = 1, float pitch = 1) { if (sfxQueue.size() < 48) sfxQueue.push_back({ n, 0, 0, vol, pitch, false }); }
     void DebugStartAtWave(int depth = 1);
     bool DebugWarpToPlatform(int k);
     bool DebugWarpToClimb(int stage);   // 0 = foot of the first climbing tree, 1 = halfway, 2 = just below the top branch   // stand on the k-th platform (screenshot tests)

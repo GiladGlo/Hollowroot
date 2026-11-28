@@ -1,0 +1,4 @@
+    > Vendor:   Mesa
+    > Renderer: llvmpipe (LLVM 15.0.7, 256 bits)
+    > Version:  4.5 (Core Profile) Mesa 23.2.1-1ubuntu3.1~22.04.4
+    > GLSL:     4.50

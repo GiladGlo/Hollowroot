@@ -16,3 +16,5 @@ art/models/src/
 # texture maps the game does not use
 assets/hero/T_Ranger_Normal.png
 assets/hero/T_Ranger_ORM.png
+# raw sound packs (re-downloadable; the game uses assets/sfx built by tools/sfx/build_sfx.py)
+art/sfx/

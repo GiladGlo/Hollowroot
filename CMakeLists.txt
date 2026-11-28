@@ -22,7 +22,7 @@ else()
     FetchContent_MakeAvailable(raylib)
 endif()
 
-add_executable(Hollowroot src/main.cpp src/Game.cpp src/World.cpp src/Render3D.cpp src/Sprites.cpp src/Foliage.cpp src/SaveGame.cpp)
+add_executable(Hollowroot src/main.cpp src/Game.cpp src/World.cpp src/Render3D.cpp src/Sprites.cpp src/Foliage.cpp src/SaveGame.cpp src/Audio.cpp)
 target_link_libraries(Hollowroot PRIVATE raylib)
 if(MSVC)
     target_compile_options(Hollowroot PRIVATE /W4 /permissive-)
