@@ -35,8 +35,21 @@ bool Audio::Init() {
     }
     UnloadDirectoryFiles(fl);
     for (auto& [n, l] : loops) { SetMusicVolume(l.m, 0); PlayMusicStream(l.m); }
+    for (std::string b : { std::string(GetApplicationDirectory()) + "assets/music/", std::string("assets/music/") }) {
+        if (!DirectoryExists(b.c_str())) continue;
+        for (const char* n : { "title", "day1", "day2", "night1", "night2", "battle" }) {
+            std::string p = b + n + ".ogg";
+            if (!FileExists(p.c_str())) continue;
+            Track t; t.m = LoadMusicStream(p.c_str());
+            if (!t.m.stream.buffer) continue;
+            t.m.looping = std::string(n) == "title" || std::string(n) == "battle";
+            t.ok = true; SetMusicVolume(t.m, 0);
+            music[n] = t;
+        }
+        break;
+    }
     ok = true;
-    if (FILE* f = std::fopen("audio.txt", "w")) { std::fprintf(f, "audio ok: %d sound groups, %d loops\n", (int)groups.size(), (int)loops.size()); std::fclose(f); }
+    if (FILE* f = std::fopen("audio.txt", "w")) { std::fprintf(f, "audio ok: %d sound groups, %d loops, %d music tracks\n", (int)groups.size(), (int)loops.size(), (int)music.size()); std::fclose(f); }
     return true;
 }
 
@@ -44,6 +57,8 @@ void Audio::Unload() {
     if (!ok) { if (IsAudioDeviceReady()) CloseAudioDevice(); return; }
     for (auto& [n, g] : groups) for (auto& v : g) { for (auto& a : v.alias) UnloadSoundAlias(a); UnloadSound(v.src); }
     for (auto& [n, l] : loops) UnloadMusicStream(l.m);
+    for (auto& [n, t] : music) if (t.ok) UnloadMusicStream(t.m);
+    music.clear();
     groups.clear(); loops.clear();
     CloseAudioDevice();
     ok = false;
@@ -66,6 +81,8 @@ void Audio::Play(const std::string& name, float vol, float pitch, float pan) {
 
 void Audio::Update(Game& g, float dt) {
     if (!ok) return;
+    master = g.MasterVol(); musicVol = g.vol[1]; fxVol = g.vol[2]; ambVol = g.vol[3];
+    UpdateMusic(g, dt);
     // ---- one-shots requested by the game this frame (positional: pan + distance falloff from the camera)
     for (const auto& r : g.sfxQueue) {
         float vol = r.vol, pan = 0.5f;
@@ -111,5 +128,40 @@ void Audio::Update(Game& g, float dt) {
             if (night > 0.5f) Play(u < 0.6f ? "owl" : "howl", u < 0.6f ? 0.35f : 0.18f, u < 0.6f ? 1.0f : 0.9f, pan);
             else Play("bird", 0.28f, 0.95f + 0.1f * u, pan);
         }
+    }
+}
+
+// Music: the title theme on the title screen; in a run, an exploration track (day pair for depths 1-3, night pair from
+// depth 4, alternating when one ends) with the battle theme fading in over it while enemies engage the hero and out
+// again a few seconds after the fight. Pausing and dying dim it. Tracks crossfade.
+void Audio::UpdateMusic(Game& g, float dt) {
+    if (music.empty()) return;
+    const bool title = g.state == State::Title || (g.state == State::Slots && g.slotReturn == State::Title);
+    const bool night = g.depth >= 4;
+    const char* pairA = night ? "night1" : "day1";
+    const char* pairB = night ? "night2" : "day2";
+    if (!title && (explore.empty() || (explore != pairA && explore != pairB))) explore = (g.depth % 2) ? pairA : pairB;
+    // exploration track ended -> switch to the other one of the pair
+    auto it = music.find(explore);
+    if (!title && it != music.end() && it->second.vol > 0.05f && IsMusicStreamPlaying(it->second.m) &&
+        GetMusicTimePlayed(it->second.m) > GetMusicTimeLength(it->second.m) - 3.0f)
+        explore = explore == pairA ? pairB : pairA;
+    // battle layer
+    if (!title && g.combatMusic && g.state == State::Playing) { calmT = 0; battle = std::min(1.0f, battle + dt / 1.2f); }
+    else { calmT += dt; if (calmT > 3.5f || title) battle = std::max(0.0f, battle - dt / 4.0f); }
+    const float dim = g.state == State::Paused || g.state == State::CharPanel || g.state == State::Slots ? 0.55f : g.state == State::Dead ? 0.35f : 1.0f;
+    for (auto& [name, t] : music) {
+        float target = 0;
+        if (title) target = name == "title" ? 1.0f : 0.0f;
+        else if (name == explore) target = (1.0f - 0.8f * battle) * dim;
+        else if (name == "battle") target = battle * 0.9f * dim;
+        const float rate = target > t.vol ? 0.7f : 0.45f;            // fade in a little faster than out
+        t.vol += std::clamp(target - t.vol, -rate * dt, rate * dt);
+        const bool playing = IsMusicStreamPlaying(t.m);
+        if (t.vol > 0.001f) {
+            if (!playing) { if (name == "battle" || !t.m.looping) SeekMusicStream(t.m, 0); PlayMusicStream(t.m); }
+            SetMusicVolume(t.m, std::clamp(t.vol * musicVol * master, 0.0f, 1.0f));
+            UpdateMusicStream(t.m);
+        } else if (playing) StopMusicStream(t.m);
     }
 }

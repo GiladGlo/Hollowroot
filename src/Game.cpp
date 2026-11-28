@@ -200,6 +200,8 @@ void Game::Update(float dt) {
     case State::Title:
         cam.x += 40 * dt;
         if (cam.x > lvl.PixelW() - VW) cam.x = VW / 2.0f;
+        if (IsKeyPressed(KEY_O)) { titleOpts = !titleOpts; SfxUi(titleOpts ? "ui_open" : "ui_back", 0.6f); }
+        if (titleOpts) { UpdateVolumeMenu(); if (IsKeyPressed(KEY_ESCAPE) || IsKeyPressed(KEY_ENTER)) { titleOpts = false; SfxUi("ui_back", 0.6f); } return; }
         if (IsKeyPressed(KEY_ENTER) && !IsKeyDown(KEY_LEFT_ALT) && !IsKeyDown(KEY_RIGHT_ALT)) StartRun();
         else if (IsKeyPressed(KEY_L)) OpenSlots(false);
         else if (IsKeyPressed(KEY_ESCAPE)) wantQuit = true;
@@ -210,9 +212,7 @@ void Game::Update(float dt) {
     case State::Paused:
         if (IsKeyPressed(KEY_ESCAPE) || IsKeyPressed(KEY_P)) { state = State::Playing; SfxUi("ui_back", 0.6f); }
         if (IsKeyPressed(KEY_Q)) { state = State::Title; }
-        if (IsKeyPressed(KEY_MINUS) || IsKeyPressed(KEY_KP_SUBTRACT)) { volume = std::max(0.0f, volume - 0.1f); SfxUi("ui_move"); }
-        if (IsKeyPressed(KEY_EQUAL) || IsKeyPressed(KEY_KP_ADD)) { volume = std::min(1.0f, volume + 0.1f); SfxUi("ui_move"); }
-        if (IsKeyPressed(KEY_M)) { volume = volume > 0 ? 0.0f : 0.8f; }
+        UpdateVolumeMenu();
         return;
     case State::CharPanel: {
         if (IsKeyPressed(KEY_C) || IsKeyPressed(KEY_ESCAPE) || IsKeyPressed(KEY_TAB)) state = State::Playing;
@@ -289,6 +289,18 @@ void Game::Update(float dt) {
     for (auto& t : texts) { t.t += dt; t.pos.y -= 30 * dt; }
     texts.erase(std::remove_if(texts.begin(), texts.end(), [](const FloatTxt& t) { return t.t > 1.0f; }), texts.end());
 
+    // music: are enemies engaging the hero?
+    {
+        bool fight = false;
+        const Vec pcm = Center(pl.box);
+        for (const auto& e : enemies) {
+            if (!e.alive) continue;
+            const Vec ec = Center(e.box);
+            const float d = std::fabs(ec.x - pcm.x) + 0.5f * std::fabs(ec.y - pcm.y);
+            if (e.flying ? e.bstate >= 1 && d < 500 : d < 360) { fight = true; break; }
+        }
+        combatMusic = fight;
+    }
     // Camera with look-ahead
     Vec pc = Center(pl.box);
     // look higher when up in a treetop or when the nest's hawk is around, so the sky above the player stays in view
@@ -1847,8 +1859,9 @@ void Game::DrawOverlay() {
         DrawText("HOLLOWROOT", VW / 2 - MeasureText("HOLLOWROOT", 40) / 2, 70, 40, { 255, 230, 160, 255 });
         DrawText("prototype M0", VW / 2 - MeasureText("prototype M0", 10) / 2, 116, 10, LIGHTGRAY);
         const char* lines[] = { "A/D move    SPACE jump (grab ledges while falling, SPACE to pull up)", "Q / Left mouse  sword combo    W / Right mouse  bow (hold to charge)",
-                                "1-4 spells   E/SHIFT roll (hold SHIFT: sprint)   TAB target   C character   F11 full screen", "", "Press ENTER to descend      L  load game" };
-        for (int i = 0; i < 5; ++i)
+                                "1-4 spells   E/SHIFT roll (hold SHIFT: sprint)   TAB target   C character   F11 full screen", "", "Press ENTER to descend      L  load game      O  sound" };
+        if (titleOpts) DrawVolumeMenu(170);
+        else for (int i = 0; i < 5; ++i)
             DrawText(lines[i], VW / 2 - MeasureText(lines[i], 10) / 2, 170 + i * 18, 10, i == 4 ? Color{ 255, 220, 80, 255 } : WHITE);
         {   // third-party art credits (CC-BY requires attribution; CC0 credited as thanks)
             const char* c1 = "Hero & wolf models: Quaternius (CC0)";
@@ -1869,11 +1882,7 @@ void Game::DrawOverlay() {
         DrawRectangle(0, 0, VW, VH, { 0, 0, 0, 140 });
         DrawText("PAUSED", VW / 2 - MeasureText("PAUSED", 30) / 2, 140, 30, WHITE);
         DrawText("ESC resume    Q quit to title", VW / 2 - MeasureText("ESC resume    Q quit to title", 10) / 2, 180, 10, LIGHTGRAY);
-        {
-            const char* vt = TextFormat("VOLUME  %d%%     - / =  change     M  mute", (int)std::lround(volume * 100));
-            DrawText(vt, VW / 2 - MeasureText(vt, 10) / 2, 204, 10, { 200, 220, 255, 255 });
-            for (int i = 0; i < 10; ++i) DrawRectangle(VW / 2 - 60 + i * 12, 220, 10, 6, i < (int)std::lround(volume * 10) ? Color{ 140, 190, 255, 255 } : Color{ 60, 60, 70, 255 });
-        }
+        DrawVolumeMenu(204);
         break;
     case State::Dead:
         DrawRectangle(0, 0, VW, VH, { 40, 0, 0, 170 });

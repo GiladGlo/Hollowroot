@@ -271,3 +271,63 @@ void Game::SearchRemains() {
     }
     Burst(at, { 255, 214, 110, 255 }, 26, 170);
 }
+
+// ---- volume settings: kept in <exe dir>/settings.cfg; edited in the pause menu (and on the title screen)
+void Game::LoadSettings() {
+    std::ifstream f(std::string(GetApplicationDirectory()) + "settings.cfg");
+    std::string line;
+    const char* keys[4] = { "master", "music", "effects", "ambience" };
+    while (std::getline(f, line)) {
+        auto eq = line.find('=');
+        if (eq == std::string::npos) continue;
+        std::string k = line.substr(0, eq);
+        float v = std::strtof(line.c_str() + eq + 1, nullptr);
+        for (int i = 0; i < 4; ++i) if (k == keys[i]) vol[i] = std::clamp(v, 0.0f, 1.0f);
+        if (k == "muted") muted = v > 0.5f;
+    }
+}
+
+void Game::SaveSettings() {
+    std::ofstream f(std::string(GetApplicationDirectory()) + "settings.cfg", std::ios::trunc);
+    f << "master=" << vol[0] << "\nmusic=" << vol[1] << "\neffects=" << vol[2] << "\nambience=" << vol[3] << "\nmuted=" << (muted ? 1 : 0) << "\n";
+}
+
+namespace { Rectangle VolBar(int i, float y) { return { VW / 2.0f - 10, y + 16.0f + i * 15, 120, 9 }; } }
+
+void Game::UpdateVolumeMenu() {
+    bool changed = false;
+    if (IsKeyPressed(KEY_UP) || IsKeyPressed(KEY_W)) { volSel = (volSel + 3) % 4; SfxUi("ui_move", 0.6f); }
+    if (IsKeyPressed(KEY_DOWN) || IsKeyPressed(KEY_S)) { volSel = (volSel + 1) % 4; SfxUi("ui_move", 0.6f); }
+    if (IsKeyPressed(KEY_LEFT) || IsKeyPressed(KEY_A) || IsKeyPressed(KEY_MINUS) || IsKeyPressed(KEY_KP_SUBTRACT)) { vol[volSel] = std::max(0.0f, std::round(vol[volSel] * 10 - 1) / 10); changed = true; }
+    if (IsKeyPressed(KEY_RIGHT) || IsKeyPressed(KEY_D) || IsKeyPressed(KEY_EQUAL) || IsKeyPressed(KEY_KP_ADD)) { vol[volSel] = std::min(1.0f, std::round(vol[volSel] * 10 + 1) / 10); changed = true; }
+    if (IsKeyPressed(KEY_M)) { muted = !muted; changed = true; }
+    if (IsMouseButtonDown(MOUSE_BUTTON_LEFT)) {                  // click / drag on a bar
+        Vector2 m = VMouse();
+        const float y = state == State::Title ? 170.0f : 204.0f;
+        for (int i = 0; i < 4; ++i) {
+            Rectangle r = VolBar(i, y);
+            if (m.y >= r.y - 3 && m.y <= r.y + r.height + 3 && m.x >= r.x - 6 && m.x <= r.x + r.width + 6) {
+                volSel = i; float v = std::clamp((m.x - r.x) / r.width, 0.0f, 1.0f);
+                if (std::fabs(v - vol[i]) > 0.005f) { vol[i] = v; changed = true; }
+            }
+        }
+    }
+    if (changed) { if (volSel != 0 || !IsMouseButtonDown(MOUSE_BUTTON_LEFT)) SfxUi("ui_move", 0.7f); SaveSettings(); }
+}
+
+void Game::DrawVolumeMenu(float y) {
+    const char* names[4] = { "Master", "Music", "Effects", "Ambience" };
+    const char* head = muted ? "SOUND  (muted - M to unmute)" : "SOUND";
+    DrawText(head, VW / 2 - MeasureText(head, 10) / 2, (int)y, 10, { 214, 176, 104, 255 });
+    for (int i = 0; i < 4; ++i) {
+        Rectangle r = VolBar(i, y);
+        const bool sel = i == volSel;
+        DrawText(names[i], (int)r.x - 12 - MeasureText(names[i], 10), (int)r.y - 1, 10, sel ? Color{ 255, 230, 160, 255 } : Color{ 170, 170, 180, 255 });
+        DrawRectangleRec(r, { 40, 40, 50, 220 });
+        DrawRectangle((int)r.x, (int)r.y, (int)(r.width * vol[i]), (int)r.height, muted ? Color{ 90, 90, 100, 255 } : sel ? Color{ 150, 200, 255, 255 } : Color{ 100, 140, 200, 255 });
+        if (sel) DrawRectangleLinesEx({ r.x - 2, r.y - 2, r.width + 4, r.height + 4 }, 1, { 255, 230, 160, 255 });
+        DrawText(TextFormat("%d%%", (int)std::lround(vol[i] * 100)), (int)(r.x + r.width + 8), (int)r.y - 1, 10, { 200, 200, 210, 255 });
+    }
+    const char* hint = "UP/DOWN choose    LEFT/RIGHT or drag adjust    M mute";
+    DrawText(hint, VW / 2 - MeasureText(hint, 10) / 2, (int)y + 80, 10, { 140, 140, 150, 255 });
+}

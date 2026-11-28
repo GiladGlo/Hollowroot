@@ -18,3 +18,11 @@ All sound effects are CC0 (public domain), processed for the game by tools/sfx/b
 
 - Kenney (kenney.nl): RPG Audio, Impact Sounds, Interface Sounds
 - OpenGameArt.org CC0 packs: 80 CC0 creature SFX (1 & 2), 80 CC0 RPG SFX, 75 CC0 breaking/falling/hit SFX, 100 CC0 SFX #2, 25 CC0 bang SFX, 40 CC0 water/splash SFX (rubberduck); Ice spells; Freeze Spell; Magic Spell SFX; Large Wings Flap; Forest bird sounds; Crickets ambient loop; Bird, cricket, frog and mosquito sounds; Fire Crackling; Dog Growl; Dog Snarl Grunt Grumble; Wolf Monster Sound; Goblins Sound Pack; 15 vocal male strain/hurt/pain sounds; 20 Sword Sound Effects (StarNinjas); Swishes Sound Pack; Explosion; Level up / power up sounds
+
+## Music
+
+All CC0 (public domain), from OpenGameArt.org, loudness-matched for the game:
+
+- "The Bard's Tale" (loop) and "Rising Moon" by RandomMind
+- "Another August", "Dark Forest Theme" and "Battle Theme A" by cynicmusic
+- "Lost in the Meadows" by HaelDB

@@ -127,6 +127,7 @@ int main(int argc, char** argv) {
     Renderer renderer;
     Audio audio;
     renderer.Init();
+    game.LoadSettings();
     audio.Init();
     for (int i = 1; i < argc; ++i) if (std::strcmp(argv[i], "--nort") == 0) renderer.rtFx = false;   // ray-traced-style effects off
     for (int i = 1; i + 1 < argc; ++i) if (std::strcmp(argv[i], "--heroyaw") == 0) renderer.heroYawOff = (float)std::atof(argv[i + 1]);   // debug: hero model yaw offset
@@ -142,6 +143,7 @@ int main(int argc, char** argv) {
     for (int i = 1; i < argc; ++i) if (std::strcmp(argv[i], "--hangunder") == 0) game.DebugHangUnder();
     for (int i = 1; i + 1 < argc; ++i) if (std::strcmp(argv[i], "--goblins") == 0) game.DebugGoblins(std::atoi(argv[i + 1]));   // spawn N goblins ahead
     for (int i = 1; i + 1 < argc; ++i) if (std::strcmp(argv[i], "--remains") == 0) game.DebugAtRemains(std::atoi(argv[i + 1]));   // stand by the fallen adventurer (1 = search)
+    for (int i = 1; i + 1 < argc; ++i) if (std::strcmp(argv[i], "--pause") == 0) game.DebugPause(std::atoi(argv[i + 1]));   // 0 pause menu, 1 title sound options
     for (int i = 1; i < argc; ++i) if (std::strcmp(argv[i], "--swapkeys") == 0) game.DebugSwapKeys();
     for (int i = 1; i + 1 < argc; ++i) if (std::strcmp(argv[i], "--rank") == 0) game.DebugRanks(std::atoi(argv[i + 1]));     // all spells at rank N (with --spells)
     for (int i = 1; i + 1 < argc; ++i) if (std::strcmp(argv[i], "--fire") == 0) game.DebugAtFire(std::atoi(argv[i + 1]));     // stand at the campfire (1 save menu, 2 load menu)
@@ -154,7 +156,6 @@ int main(int argc, char** argv) {
         if (IsKeyPressed(KEY_F11) || ((IsKeyDown(KEY_LEFT_ALT) || IsKeyDown(KEY_RIGHT_ALT)) && IsKeyPressed(KEY_ENTER))) ToggleBorderlessWindowed();
         float dt = std::min(GetFrameTime(), 1.0f / 30.0f);
         game.Update(dt);
-        audio.master = game.volume;
         audio.Update(game, dt);
         if (shot && castK >= 0 && frame + (castLead >= 0 ? castLead : castK == 0 ? 14 : castK == 3 ? 10 : castK == 4 ? 26 : 4) == shotFrame) {
             if (castK == 5) game.DebugBoom(); else game.DebugCast(castK == 4 ? 0 : castK);   // 4 = firebolt, captured later (impact)

@@ -89,7 +89,16 @@ public:
     // ---- sound requests for the audio module (consumed each frame)
     struct SfxReq { std::string name; float x = 0, y = 0, vol = 1, pitch = 1; bool positional = true; };
     std::vector<SfxReq> sfxQueue;
-    float volume = 0.8f;                                     // master volume (pause menu: - / =)
+    // volumes (0..1), set in the pause / title options and kept in settings.cfg: master, music, effects, ambience
+    float vol[4] = { 0.8f, 0.6f, 1.0f, 0.8f };
+    bool muted = false;
+    int volSel = 0;                                          // selected volume row in the pause menu
+    float MasterVol() const { return muted ? 0.0f : vol[0]; }
+    bool combatMusic = false, titleOpts = false;                                // enemies engaging the hero (music fades in the battle track)
+    void LoadSettings();
+    void SaveSettings();
+    void UpdateVolumeMenu();
+    void DrawVolumeMenu(float y);
     void Sfx(const char* n, world::Vec at, float vol = 1, float pitch = 1) { if (sfxQueue.size() < 48) sfxQueue.push_back({ n, at.x, at.y, vol, pitch, true }); }
     void SfxUi(const char* n, float vol = 1, float pitch = 1) { if (sfxQueue.size() < 48) sfxQueue.push_back({ n, 0, 0, vol, pitch, false }); }
     void DebugStartAtWave(int depth = 1);
@@ -111,6 +120,7 @@ public:
     }
     void DebugGoblins(int n) { for (int i = 0; i < n; ++i) SpawnGoblin(pl.box.x + 200 + 70 * i, threat); for (auto& e : enemies) if (e.kind == 1) e.throwCd = 0.3f + 0.5f * (e.uid % 3); }
     void DebugAtRemains(int search) { if (!remainsOk) return; pl.box.x = remains.x - 60 * remainsFacing - pl.box.w / 2; pl.box.y = remains.y - pl.box.h - 1; pl.vel = {}; pl.facing = remainsFacing > 0 ? 1 : -1; cam = { pl.box.x, pl.box.y }; enemies.erase(std::remove_if(enemies.begin(), enemies.end(), [](const Enemy& e) { return !e.flying; }), enemies.end()); if (search) SearchRemains(); }
+    void DebugPause(int title) { if (title) { state = State::Title; titleOpts = true; } else state = State::Paused; }
     void DebugSwapKeys() { std::swap(pl.slot[0], pl.slot[2]); }
     void DebugNotice(const char* t) { Notice(t, { 255, 220, 120, 255 }); }
     void DebugStep(int k) {                                     // test: stand next to the k-th drop of 2+ rows (not a pit)
