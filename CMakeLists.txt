@@ -8,6 +8,10 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
 # raylib 5.5 is fetched automatically (or point RAYLIB_SOURCE_DIR at a local copy)
+# raylib's own F12 screenshot reads the wrong size on scaled (125%) displays: turn it off, the game saves its own
+set(CUSTOMIZE_BUILD ON CACHE BOOL "" FORCE)
+set(SUPPORT_SCREEN_CAPTURE OFF CACHE BOOL "" FORCE)
+set(SUPPORT_GIF_RECORDING OFF CACHE BOOL "" FORCE)
 include(FetchContent)
 set(BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
 set(BUILD_GAMES OFF CACHE BOOL "" FORCE)

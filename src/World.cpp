@@ -20,23 +20,23 @@ static Level TryGenerate(uint32_t seed, int depth) {
     L.seed  = seed;
     const int chunks = 8 + std::min(depth, 6);
     L.w = chunks * CHUNK_W;
-    L.h = CHUNK_H;
+    L.h = CHUNK_H + SKY_ROWS;
     L.tiles.assign((size_t)L.w * L.h, Empty);
     L.surf.assign(L.w, -1);
 
     // 1) Ground profile: random walk of segments, with occasional jumpable pits
-    int hgt = 12, x = 0;
+    int hgt = 12 + SKY_ROWS, x = 0;
     bool afterGap = false;
     while (x < L.w) {
         const bool middle = x > 12 && x < L.w - 14;
         if (middle && !afterGap && r.Chance(0.18f)) {
             int gw = r.Int(2, 3);
             for (int i = 0; i < gw && x < L.w; ++i) L.surf[x++] = -1;
-            hgt = std::clamp(hgt + r.Int(-1, 2), 8, 15);          // landing rises at most 1
+            hgt = std::clamp(hgt + r.Int(-1, 2), 8 + SKY_ROWS, 15 + SKY_ROWS);          // landing rises at most 1
             afterGap = true;
             continue;
         }
-        if (middle && !afterGap) hgt = std::clamp(hgt + r.Int(-2, 2), 8, 15);  // steps of at most 2
+        if (middle && !afterGap) hgt = std::clamp(hgt + r.Int(-2, 2), 8 + SKY_ROWS, 15 + SKY_ROWS);  // steps of at most 2
         afterGap = false;
         int seg = r.Int(3, 7);
         for (int i = 0; i < seg && x < L.w; ++i) L.surf[x++] = hgt;
@@ -51,11 +51,43 @@ static Level TryGenerate(uint32_t seed, int depth) {
         int px = c * CHUNK_W + r.Int(4, 22), len = r.Int(3, 6);
         int base = 99;
         for (int i = 0; i < len; ++i) if (L.surf[px + i] >= 0) base = std::min(base, L.surf[px + i]);
-        if (base == 99) base = 12;
+        if (base == 99) base = 12 + SKY_ROWS;
         int py = base - 3;                                     // reachable by jumping up beside it
-        if (py < 3) continue;
+        if (py < 3 + SKY_ROWS) continue;
         for (int i = 0; i < len; ++i)
             if (L.At(px + i, py) == Empty) L.tiles[(size_t)py * L.w + px + i] = Platform;
+    }
+
+    // 2b) Climbing trees: a giant trunk with branches zig-zagging up 3 rows at a time (a max jump is ~3.5 rows).
+    //     Lower branches are long; higher ones get short, set further out, and some are rotten (they break).
+    const int nClimb = chunks >= 11 ? 2 : 1;
+    for (int k = 0; k < nClimb; ++k) {
+        int cLo = 2 + k * (chunks - 4) / nClimb, cHi = 2 + (k + 1) * (chunks - 4) / nClimb - 1;
+        for (int attempt = 0; attempt < 30; ++attempt) {
+            int cx = r.Int(cLo * CHUNK_W + 6, std::max(cLo * CHUNK_W + 6, cHi * CHUNK_W + 26));
+            if (cx < 8 || cx > L.w - 10) continue;
+            int lo = 999, hi = -1;
+            for (int i = -5; i <= 5; ++i) { int sfc = L.surf[cx + i]; if (sfc < 0) { hi = 999; break; } lo = std::min(lo, sfc); hi = std::max(hi, sfc); }
+            if (hi == 999 || hi - lo > 1) continue;
+            bool clash = false;
+            for (const auto& o : L.climbs) if (std::abs(o.cx - cx) < 24) clash = true;
+            if (clash) continue;
+            for (int y = 0; y < L.h; ++y) for (int i = -7; i <= 7; ++i)      // clear random platforms around the tree
+                if (L.At(cx + i, y) == Platform) L.tiles[(size_t)y * L.w + cx + i] = Empty;
+            ClimbTree t; t.cx = cx; t.groundRow = lo;
+            int side = r.Chance(0.5f) ? 1 : -1, i = 0, row = lo - 3;
+            while (row >= 2) {
+                const bool top = row - 3 < 2;
+                int len = top ? 3 : i < 3 ? 3 : 2, off = (!top && i >= 4 && r.Chance(0.5f)) ? 1 : 0;
+                int x0 = side > 0 ? cx + 1 + off : cx - off - len, x1 = x0 + len - 1;
+                for (int xx = x0; xx <= x1; ++xx) L.tiles[(size_t)row * L.w + xx] = Platform;
+                if (!top && i >= 2 && r.Chance(0.3f)) L.crumbles.push_back({ x0, x1, row });
+                if (top) { t.topRow = row; t.cache = { (x0 + x1 + 1) * 0.5f * TILE, (float)row * TILE }; }
+                row -= 3; side = -side; ++i;
+            }
+            L.climbs.push_back(t);
+            break;
+        }
     }
 
     // 3) Wave markers: one per middle chunk
@@ -71,9 +103,20 @@ static Level TryGenerate(uint32_t seed, int depth) {
         float roll = r.Float();
         if (roll < 0.10f)      L.decor.push_back({ c * (float)TILE + 16, L.surf[c] * (float)TILE, r.Float(0.8f, 1.4f), 0 });
         else if (roll < 0.22f) L.decor.push_back({ c * (float)TILE + 16, L.surf[c] * (float)TILE, r.Float(0.7f, 1.2f), 1 });
-        else if (roll < 0.26f) L.decor.push_back({ c * (float)TILE + 16, L.surf[c] * (float)TILE, r.Float(0.6f, 1.0f), 2 });
+        else if (roll < 0.27f) {
+            float sc = r.Chance(0.18f) ? r.Float(1.6f, 2.6f) : r.Float(0.5f, 1.4f);
+            int reach = sc > 1.4f ? 3 : 1;                   // big boulders only on wide flat ground (never hanging over a pit or step)
+            for (int k = -reach; k <= reach; ++k) {
+                int cc = std::clamp(c + k, 0, L.w - 1);
+                if (L.surf[cc] != L.surf[c]) { sc = std::min(sc, k == 0 ? sc : 0.7f); }
+            }
+            L.decor.push_back({ c * (float)TILE + 16, L.surf[c] * (float)TILE, sc, 2 });
+        }
     }
 
+    L.decor.erase(std::remove_if(L.decor.begin(), L.decor.end(), [&](const Decor& d) {      // keep the climbing trees clear
+        for (const auto& t : L.climbs) if (std::fabs(d.x / TILE - t.cx) < 5 && d.kind != 2) return true;
+        return false; }), L.decor.end());
     L.start = { 3 * (float)TILE + 16, L.surf[3] * (float)TILE };
     L.exit  = { (L.w - 4) * (float)TILE + 16, L.surf[L.w - 4] * (float)TILE };
     return L;
@@ -92,6 +135,7 @@ bool Validate(const Level& L, const char** why) {
         lastX = x; lastS = L.surf[x];
     }
     if (L.spawns.empty()) return fail("no spawns");
+    for (const auto& t : L.climbs) if (t.topRow <= 0) return fail("climbing tree without a top");
     return true;
 }
 

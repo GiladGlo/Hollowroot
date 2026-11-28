@@ -8,3 +8,11 @@ Claude outputs/
 sim_result.txt
 perf.txt
 /*.png
+
+# raw asset downloads (re-downloadable; zips exceed GitHub's 100 MB limit)
+art/models/*.zip
+art/models/*.fbx
+art/models/src/
+# texture maps the game does not use
+assets/hero/T_Ranger_Normal.png
+assets/hero/T_Ranger_ORM.png

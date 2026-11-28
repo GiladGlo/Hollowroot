@@ -29,7 +29,7 @@ uniform sampler2D texture0; uniform vec4 colDiffuse;
 uniform vec3 sunDir; uniform vec3 sunColor; uniform vec3 skyAmb; uniform vec3 groundAmb;
 uniform vec3 fogColor; uniform float fogNear; uniform float fogFar; uniform vec3 viewPos;
 uniform mat4 lightVP; uniform sampler2D shadowMap; uniform float shadowTexel;
-uniform int numLights; uniform vec4 lightPos[8]; uniform vec4 lightCol[8];
+uniform int numLights; uniform vec4 lightPos[16]; uniform vec4 lightCol[16];
 uniform float flash;
 out vec4 finalColor;
 float Shadow() {
@@ -37,10 +37,10 @@ float Shadow() {
     lp.xyz /= lp.w; lp.xyz = lp.xyz * 0.5 + 0.5;
     if (lp.x < 0.0 || lp.x > 1.0 || lp.y < 0.0 || lp.y > 1.0 || lp.z > 1.0) return 1.0;
     float s = 0.0;
-    for (int x = -1; x <= 1; x++)
-        for (int y = -1; y <= 1; y++)
+    for (int x = -2; x <= 2; x++)
+        for (int y = -2; y <= 2; y++)
             s += (lp.z - 0.004 > texture(shadowMap, lp.xy + vec2(x, y) * shadowTexel).r) ? 0.0 : 1.0;
-    return s / 9.0;
+    return s / 25.0;
 }
 void main() {
     vec4 tex = texture(texture0, fragTexCoord);

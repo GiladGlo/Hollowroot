@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <random>
 
 using world::Box;
@@ -35,21 +36,63 @@ const char* BiomeName(int d) {
 bool KLeft()    { return IsKeyDown(KEY_A) || IsKeyDown(KEY_LEFT); }
 bool KRight()   { return IsKeyDown(KEY_D) || IsKeyDown(KEY_RIGHT); }
 bool KDown()    { return IsKeyDown(KEY_S) || IsKeyDown(KEY_DOWN); }
-bool KJumpP()   { return IsKeyPressed(KEY_SPACE) || IsKeyPressed(KEY_W) || IsKeyPressed(KEY_UP); }
-bool KJumpH()   { return IsKeyDown(KEY_SPACE) || IsKeyDown(KEY_W) || IsKeyDown(KEY_UP); }
-bool KAttack()  { return IsKeyPressed(KEY_J) || IsMouseButtonPressed(MOUSE_BUTTON_LEFT); }
-bool KBow()     { return IsKeyPressed(KEY_K) || IsMouseButtonPressed(MOUSE_BUTTON_RIGHT); }
-bool KRoll()    { return IsKeyPressed(KEY_LEFT_SHIFT) || IsKeyPressed(KEY_L); }
+bool KJumpP()   { return IsKeyPressed(KEY_SPACE) || IsKeyPressed(KEY_UP); }
+bool KJumpH()   { return IsKeyDown(KEY_SPACE) || IsKeyDown(KEY_UP); }
+bool KAttack()  { return IsKeyPressed(KEY_Q) || IsMouseButtonPressed(MOUSE_BUTTON_LEFT); }
+bool KBow()     { return IsKeyPressed(KEY_W) || IsMouseButtonPressed(MOUSE_BUTTON_RIGHT); }
+bool KBowHeld() { return IsKeyDown(KEY_W) || IsMouseButtonDown(MOUSE_BUTTON_RIGHT); }
+bool KRoll()    { return IsKeyPressed(KEY_LEFT_SHIFT) || IsKeyPressed(KEY_E); }
+bool KSprint()  { return IsKeyDown(KEY_LEFT_SHIFT); }
+int  KSpell()   { for (int i = 0; i < NSPELL; ++i) if (IsKeyPressed(KEY_ONE + i) || IsKeyPressed(KEY_KP_1 + i)) return i; return -1; }
+float Dist(world::Vec a, world::Vec b) { return std::sqrt((a.x - b.x) * (a.x - b.x) + (a.y - b.y) * (a.y - b.y)); }
 
-constexpr float GRAVITY = 1800.0f, JUMP_V = 635.0f, MAX_FALL = 900.0f;
+// ---- character screen layout (virtual 640x360), shared by drawing and mouse input
+constexpr int CP_X = 34, CP_Y = 14, CP_W = 572, CP_H = 330, CP_AX = CP_X + 192, CP_AW = CP_W - 204;
+Rectangle AttrRect(int i) { return { (float)CP_AX, (float)(CP_Y + 40 + i * 42), (float)CP_AW, 38 }; }
+Rectangle SpellRect(int i) { return { (float)(CP_AX + i * 93), (float)(CP_Y + 264), 88, 38 }; }
+Vector2 VMouse() {                                           // mouse in virtual HUD coordinates
+    float sw = (float)GetScreenWidth(), sh = (float)GetScreenHeight(), s = std::min(sw / VW, sh / VH);
+    Vector2 m = GetMousePosition();
+    return { (m.x - (sw - VW * s) / 2) / s, (m.y - (sh - VH * s) / 2) / s };
+}
+void DrawSpellIcon(int i, float cx, float cy, Color c, bool known) {
+    switch (i) {
+    case SP_FIRE: DrawCircle((int)cx + 2, (int)cy, 6, c); DrawTriangle({ cx - 9, cy }, { cx + 1, cy + 5 }, { cx + 1, cy - 5 }, c); DrawCircle((int)cx + 2, (int)cy, 3, known ? Color{ 255, 235, 150, 255 } : c); break;
+    case SP_FROST: for (int k = 0; k < 3; ++k) { float a = k * PI / 3; DrawLineEx({ cx - std::cos(a) * 9, cy - std::sin(a) * 9 }, { cx + std::cos(a) * 9, cy + std::sin(a) * 9 }, 2, c); } break;
+    case SP_LIGHTNING: DrawLineEx({ cx + 4, cy - 10 }, { cx - 3, cy + 1 }, 2.5f, c); DrawLineEx({ cx - 3, cy + 1 }, { cx + 3, cy - 1 }, 2.5f, c); DrawLineEx({ cx + 3, cy - 1 }, { cx - 4, cy + 10 }, 2.5f, c); break;
+    case SP_ROOT: for (int k = -1; k <= 1; ++k) DrawLineBezier({ cx + k * 6, cy + 10 }, { cx + k * 3 - 2, cy - 9 }, 2, c); break;
+    }
+}
+void DrawAttrIcon(int i, float cx, float cy, Color c) {
+    switch (i) {
+    case 0: DrawLineEx({ cx - 6, cy + 6 }, { cx + 6, cy - 6 }, 2.2f, c); DrawLineEx({ cx - 6, cy }, { cx, cy + 6 }, 2, c); DrawCircle((int)(cx - 6), (int)(cy + 6), 1.8f, c); break;   // sword
+    case 1: DrawRing({ cx - 2, cy }, 6.5f, 8, -70, 70, 12, c); DrawLineEx({ cx + 0.7f, cy - 7.5f }, { cx + 0.7f, cy + 7.5f }, 1, c); DrawLineEx({ cx - 7, cy }, { cx + 8, cy }, 1.4f, c); break;   // bow
+    case 2: DrawPoly({ cx, cy }, 4, 7.5f, 0, c); DrawPoly({ cx, cy }, 4, 3.5f, 0, { 230, 240, 255, 255 }); break;                                   // arcane gem
+    case 3: DrawCircle((int)(cx - 3), (int)(cy - 2), 3.6f, c); DrawCircle((int)(cx + 3), (int)(cy - 2), 3.6f, c); DrawTriangle({ cx - 6.6f, cy - 1 }, { cx, cy + 7 }, { cx + 6.6f, cy - 1 }, c); break;   // heart
+    default: for (int k = 0; k < 2; ++k) { float x = cx - 5 + k * 6; DrawLineEx({ x, cy - 6 }, { x + 5, cy }, 2, c); DrawLineEx({ x + 5, cy }, { x, cy + 6 }, 2, c); } break;   // speed chevrons
+    }
+}
+void KeyCap(float x, float y, const char* k, bool lit) {
+    DrawRectangleRounded({ x, y, 13, 13 }, 0.3f, 4, lit ? Color{ 70, 60, 34, 255 } : Color{ 40, 38, 46, 255 });
+    DrawRectangleRoundedLinesEx({ x, y, 13, 13 }, 0.3f, 4, 1, lit ? Color{ 230, 190, 100, 255 } : Color{ 90, 88, 100, 255 });
+    DrawText(k, (int)(x + 7 - MeasureText(k, 10) / 2.0f), (int)y + 2, 10, lit ? Color{ 255, 230, 150, 255 } : Color{ 160, 160, 170, 255 });
+}
+
+constexpr float GRAVITY = 1800.0f, JUMP_V = 635.0f, MAX_FALL = 900.0f, ARROW_G = 300.0f;
 
 } // namespace
+
+//                               name              mana  cooldown  colour
+const SpellDef SPELLS[NSPELL] = { { "Firebolt",        8, 0.45f, { 255, 130,  40, 255 } },
+                                  { "Frost Nova",     18, 6.0f,  { 120, 210, 255, 255 } },
+                                  { "Chain Lightning",14, 2.5f,  { 255, 236, 110, 255 } },
+                                  { "Root Snare",     14, 7.0f,  { 130, 205,  80, 255 } } };
 
 // ---------------------------------------------------------------- flow
 
 void Game::Init() {
     state = State::Title;
-    rng = rpg::Rng(std::random_device{}());
+    rng = rpg::Rng(fixedSeed ? fixedSeed : std::random_device{}());   // --seed N: repeatable levels for tests
     runSeed = (uint32_t)rng.Int(1, 1 << 30);
     lvl = world::Generate(runSeed, 1);   // background for title screen
     cam = { lvl.start.x + 200, lvl.PixelH() - VH / 2.0f };
@@ -58,8 +101,11 @@ void Game::Init() {
 void Game::StartRun() {
     runSeed = (uint32_t)rng.Int(1, 1 << 30);
     pl.hp = pl.st.MaxHp();
-    pl.stamina = 30;
-    kills = 0;
+    pl.stamina = pl.st.MaxStamina(); pl.exhaustT = 0; pl.hanging = false;
+    pl.mana = pl.st.MaxMana();
+    if (allSpells) for (int i = 0; i < NSPELL; ++i) pl.spellRank[i] = std::max(pl.spellRank[i], 1);
+    for (float& c : pl.spellCd) c = 0;
+    kills = 0; msgT = 0;
     EnterDepth(1);
     state = State::Playing;
 }
@@ -78,7 +124,10 @@ bool Game::DebugWarpToPlatform(int k) {
     for (int x = 1; x < lvl.w; ++x)
         for (int y = 0; y < lvl.h; ++y)
             if (lvl.At(x, y) == world::Platform && lvl.At(x - 1, y) != world::Platform) {
-                if (n++ < k) continue;
+                if (k == 99) {                                // test: first platform with a pit right beside it
+                    int xe = x; while (lvl.At(xe + 1, y) == world::Platform) ++xe;
+                    if (!(x > 0 && lvl.surf[x - 1] < 0) && !(xe + 1 < lvl.w && lvl.surf[xe + 1] < 0) && !(lvl.surf[x] < 0) && !(lvl.surf[xe] < 0)) continue;
+                } else if (n++ < k) continue;
                 pl.box.x = x * (float)TILE + 20; pl.box.y = y * (float)TILE - pl.box.h; pl.vel = {};
                 cam = Center(pl.box);
                 enemies.clear();
@@ -88,19 +137,50 @@ bool Game::DebugWarpToPlatform(int k) {
     return false;
 }
 
+bool Game::DebugWarpToClimb(int stage) {
+    if (stage == 3) {                                       // next to the first pit
+        for (int c = 4; c < lvl.w; ++c)
+            if (lvl.surf[c] < 0) {
+                pl.box.x = (c - 3) * (float)TILE; pl.box.y = lvl.surf[c - 3] * (float)TILE - pl.box.h; pl.vel = {};
+                cam = Center(pl.box); enemies.erase(std::remove_if(enemies.begin(), enemies.end(), [](const Enemy& e) { return !e.flying; }), enemies.end()); waveDone.assign(waveDone.size(), true);
+                return true;
+            }
+        return false;
+    }
+    if (lvl.climbs.empty()) return false;
+    const auto& t = lvl.climbs[0];
+    int row = stage == 0 ? t.groundRow : stage == 1 ? (t.groundRow + t.topRow) / 2 : stage == 4 ? t.topRow : t.topRow + 3;
+    for (int r = row; r < lvl.h; ++r)                      // stand on whatever is under that row near the trunk
+        for (int dx = 0; dx <= 4; ++dx)
+            for (int sgn : { 1, -1 }) {
+                int c = t.cx + sgn * (dx + 1);
+                if (lvl.At(c, r) != world::Empty && lvl.At(c, r - 1) == world::Empty) {
+                    pl.box.x = c * (float)TILE + 7; pl.box.y = r * (float)TILE - pl.box.h; pl.vel = {};
+                    cam = Center(pl.box); enemies.erase(std::remove_if(enemies.begin(), enemies.end(), [](const Enemy& e) { return !e.flying; }), enemies.end()); waveDone.assign(waveDone.size(), true);
+                    return true;
+                }
+            }
+    return false;
+}
+
 void Game::EnterDepth(int d) {
     depth = d;
     lvl = world::Generate(runSeed + (uint32_t)d * 101u, d);
     threat = rpg::Threat(depth, pl.level);
-    enemies.clear(); arrows.clear(); orbs.clear(); parts.clear(); texts.clear();
+    enemies.clear(); arrows.clear(); orbs.clear(); parts.clear(); texts.clear(); bolts.clear(); scrolls.clear(); fx.clear();
     waveDone.assign(lvl.spawns.size(), false);
     pl.box.x = lvl.start.x - pl.box.w / 2;
     pl.box.y = lvl.start.y - pl.box.h;
     pl.vel = {};
+    pl.peakY = pl.box.y;
     pl.lastSafe = { pl.box.x, pl.box.y };
     pl.facing = 1;
     cam = Center(pl.box);
     banner = 3.0f;
+    crumbleT.assign(lvl.crumbles.size(), 0.0f); crumbleGone.assign(lvl.crumbles.size(), 0.0f);
+    cacheOpen.assign(lvl.climbs.size(), false);
+    for (size_t i = 0; i < lvl.climbs.size(); ++i) SpawnBird((int)i);
+    depthKills = 0; levelScrollDropped = false;
 }
 
 void Game::Update(float dt) {
@@ -109,7 +189,7 @@ void Game::Update(float dt) {
     case State::Title:
         cam.x += 40 * dt;
         if (cam.x > lvl.PixelW() - VW) cam.x = VW / 2.0f;
-        if (IsKeyPressed(KEY_ENTER)) StartRun();
+        if (IsKeyPressed(KEY_ENTER) && !IsKeyDown(KEY_LEFT_ALT) && !IsKeyDown(KEY_RIGHT_ALT)) StartRun();
         if (IsKeyPressed(KEY_ESCAPE)) wantQuit = true;
         return;
     case State::Paused:
@@ -117,25 +197,37 @@ void Game::Update(float dt) {
         if (IsKeyPressed(KEY_Q)) { state = State::Title; }
         return;
     case State::CharPanel: {
-        if (IsKeyPressed(KEY_TAB) || IsKeyPressed(KEY_C) || IsKeyPressed(KEY_ESCAPE)) state = State::Playing;
+        if (IsKeyPressed(KEY_C) || IsKeyPressed(KEY_ESCAPE) || IsKeyPressed(KEY_TAB)) state = State::Playing;
         int* attr[5] = { &pl.st.str, &pl.st.dex, &pl.st.intl, &pl.st.vit, &pl.st.agi };
+        for (float& f : panelFlash) f = std::max(0.0f, f - dt);
+        Vector2 m = VMouse();
+        panelHover = -1;
+        for (int i = 0; i < 5; ++i) if (CheckCollisionPointRec(m, AttrRect(i))) panelHover = i;
+        for (int i = 0; i < NSPELL; ++i) if (CheckCollisionPointRec(m, SpellRect(i))) panelHover = 5 + i;
+        const bool click = IsMouseButtonPressed(MOUSE_BUTTON_LEFT);
         for (int i = 0; i < 5; ++i)
-            if (pl.attrPoints > 0 && IsKeyPressed(KEY_ONE + i)) {
-                (*attr[i])++; pl.attrPoints--;
+            if (pl.attrPoints > 0 && (IsKeyPressed(KEY_ONE + i) || (click && panelHover == i))) {
+                (*attr[i])++; pl.attrPoints--; panelFlash[i] = 0.35f;
                 if (i == 3) pl.hp += 10;
+            }
+        for (int i = 0; i < NSPELL; ++i)
+            if (pl.skillPoints > 0 && pl.spellRank[i] > 0 && pl.spellRank[i] < SPELL_MAX_RANK && (IsKeyPressed(KEY_SIX + i) || (click && panelHover == 5 + i))) {
+                pl.spellRank[i]++; pl.skillPoints--; panelFlash[5 + i] = 0.35f;
             }
         return;
     }
     case State::Dead:
-        if (IsKeyPressed(KEY_ENTER)) StartRun();
+        if (IsKeyPressed(KEY_ENTER) && !IsKeyDown(KEY_LEFT_ALT) && !IsKeyDown(KEY_RIGHT_ALT)) StartRun();
         return;
     case State::Playing: break;
     }
 
     if (IsKeyPressed(KEY_ESCAPE) || IsKeyPressed(KEY_P)) { state = State::Paused; return; }
-    if (IsKeyPressed(KEY_TAB) || IsKeyPressed(KEY_C)) { state = State::CharPanel; return; }
+    if (IsKeyPressed(KEY_C)) { state = State::CharPanel; return; }
+    if (IsKeyPressed(KEY_TAB)) CycleTarget();
 
     if (hitStop > 0) { hitStop -= dt; return; }
+    msgT = std::max(0.0f, msgT - dt); noManaT = std::max(0.0f, noManaT - dt);
     banner = std::max(0.0f, banner - dt);
     shake  = std::max(0.0f, shake - dt);
 
@@ -143,6 +235,8 @@ void Game::Update(float dt) {
     UpdateWaves();
     UpdateEnemies(dt);
     UpdateProjectiles(dt);
+    UpdateSpells(dt);
+    UpdateClimbs(dt);
 
     for (auto& p : parts) { p.vel.y += 400 * dt; p.pos.x += p.vel.x * dt; p.pos.y += p.vel.y * dt; p.life -= dt; }
     parts.erase(std::remove_if(parts.begin(), parts.end(), [](const Particle& p) { return p.life <= 0; }), parts.end());
@@ -151,12 +245,17 @@ void Game::Update(float dt) {
 
     // Camera with look-ahead
     Vec pc = Center(pl.box);
-    float tx = pc.x + pl.facing * 40, ty = pc.y - 20;
+    // look higher when up in a treetop or when the nest's hawk is around, so the sky above the player stays in view
+    float wantLift = 0;
+    if (pl.box.y < (world::SKY_ROWS + 4) * (float)TILE) wantLift = 45;
+    for (const auto& e : enemies) if (e.alive && e.flying && std::fabs(Center(e.box).x - pc.x) < 420) wantLift = 75;
+    camLift += (wantLift - camLift) * std::min(1.0f, 2.5f * dt);
+    float tx = pc.x + pl.facing * 40, ty = pc.y - 20 - camLift;
     float k = std::min(1.0f, 6.0f * dt);
     cam.x += (tx - cam.x) * k;
     cam.y += (ty - cam.y) * k;
     cam.x = std::clamp(cam.x, VW / 2.0f, lvl.PixelW() - VW / 2.0f);
-    cam.y = std::clamp(cam.y, VH / 2.0f, lvl.PixelH() - VH / 2.0f);
+    cam.y = std::clamp(cam.y, VH / 2.0f - 110.0f, lvl.PixelH() - VH / 2.0f);   // may rise above the level top: open sky up there
 
     // Exit portal
     Vec feet = { pc.x, pl.box.y + pl.box.h };
@@ -185,51 +284,86 @@ void Game::UpdatePlayer(float dt) {
     p.comboWindow = std::max(0.0f, p.comboWindow - dt);
     p.jumpBuf = std::max(0.0f, p.jumpBuf - dt);
     p.dropT = std::max(0.0f, p.dropT - dt);
+    p.castT = std::max(0.0f, p.castT - dt);
+    if (p.novaT > 0 && (p.novaT -= dt) <= 0) { p.novaT = 0; ReleaseNova(); }
+    for (float& c : p.spellCd) c = std::max(0.0f, c - dt);
+    p.mana = std::min(st.MaxMana(), p.mana + st.ManaRegen() * dt);
 
     Input in;
-    if (bot) in = BotInput(dt);
-    else in = { KLeft(), KRight(), KDown(), KJumpP(), KJumpH(), KAttack(), KBow(), KRoll() };
+    if (forcedInput) in = *forcedInput;
+    else if (bot) in = BotInput(dt);
+    else in = { KLeft(), KRight(), KDown(), KJumpP(), KJumpH(), KAttack(), KBow(), KRoll(), KSpell(), KBowHeld(), KSprint() };
+    if (Enemy* t = FindTarget(560)) curTarget = t->uid; else curTarget = -1;
+    if (debugHoldBow) { in.bow = !p.drawing; in.bowHeld = true; }
     int dir = (in.right ? 1 : 0) - (in.left ? 1 : 0);
+    p.exhaustT = std::max(0.0f, p.exhaustT - dt);
+    p.hangCd = std::max(0.0f, p.hangCd - dt);
+    p.pullT = std::max(0.0f, p.pullT - dt);
+    const bool tired = p.exhaustT > 0;
 
+    // ---- hanging from a ledge: stamina drains; Jump pulls up, Down (or running out of stamina) lets go
+    if (p.hanging) {
+        p.vel = {}; p.onGround = false; p.peakY = p.box.y;
+        SpendStamina(4.0f * dt);
+        if (in.jumpP && p.stamina >= 6 && !tired) {
+            SpendStamina(6);
+            p.hanging = false; p.pullT = 0.22f;
+            p.box.y = p.hangTop - p.box.h - 0.1f;
+            p.box.x = p.facing > 0 ? p.hangCol * (float)TILE + 1 : (p.hangCol + 1) * (float)TILE - p.box.w - 1;
+            p.onGround = true; p.peakY = p.box.y; p.jumpBuf = 0; p.coyote = 0; p.lastSafe = { p.box.x, p.box.y };
+            Event(EV_JUMP, { Center(p.box).x, p.box.y + p.box.h });
+            return;                                           // the Space press is used up by the pull-up (no extra jump)
+        } else if (in.down || p.stamina <= 0 || p.exhaustT > 0) { p.hanging = false; p.hangCd = 0.4f; p.vel.y = 40; }
+        if (p.hanging) return;
+    }
+    if (p.staminaDelay > 0) p.staminaDelay -= dt;
+    else if (!p.sprinting && !(p.drawing && p.drawHold > BOW_DRAW)) p.stamina = std::min(st.MaxStamina(), p.stamina + st.StaminaRegen() * dt);
+
+    p.rollBuf = in.roll ? 0.25f : std::max(0.0f, p.rollBuf - dt);
     // Roll
-    if (in.roll && p.rollT <= 0 && p.rollCd <= 0 && p.stamina >= 10) {
-        p.rollT = 0.30f; p.rollCd = st.RollCooldown(); p.stamina -= 10; p.staminaDelay = 0.6f;
+    if (in.roll && p.rollT <= 0 && p.rollCd <= 0 && p.stamina >= 10 && !tired) {
+        p.rollT = 0.30f; p.rollCd = st.RollCooldown(); SpendStamina(10);
         p.invuln = std::max(p.invuln, 0.30f); p.attackT = 0;
         if (dir) p.facing = dir;
-        Burst({ Center(p.box).x, p.box.y + p.box.h }, { 170, 150, 120, 255 }, 6, 60);
+        Event(EV_ROLL, { Center(p.box).x, p.box.y + p.box.h }, (float)p.facing);
     }
     if (p.rollT > 0) {
         p.rollT -= dt;
         p.vel.x = p.facing * 420.0f;
     } else {
         float target = dir * st.MoveSpeed();
+        // sprint: keep holding Shift while moving (a tap of Shift is still the roll)
+        p.sprinting = in.sprint && dir != 0 && !tired && p.stamina > 0 && p.attackT <= 0 && !p.drawing && p.castT <= 0;
+        if (p.sprinting) { target *= 1.45f; SpendStamina(12.0f * dt); }
+        if (tired) target *= 0.6f;
         if (p.attackT > 0 && p.onGround) target *= 0.3f;
         if (p.drawT > 0 && p.onGround) target *= 0.35f;           // slow down while drawing the bow
+        if (p.castT > 0 && p.onGround) target *= 0.5f;
         float accel = p.onGround ? (dir ? 2000.0f : 2400.0f) : 1400.0f;
         p.vel.x = Approach(p.vel.x, target, accel * dt);
-        if (dir && p.attackT <= 0 && p.drawT <= 0) p.facing = dir;
+        if (dir && p.attackT <= 0 && p.drawT <= 0 && p.castT <= 0) p.facing = dir;
     }
 
     // Jump (buffer + coyote time), drop-through with Down + Jump
     if (in.jumpP) p.jumpBuf = 0.12f;
     p.coyote = p.onGround ? 0.10f : std::max(0.0f, p.coyote - dt);
-    if (p.jumpBuf > 0 && p.coyote > 0) { p.vel.y = -JUMP_V; p.jumpBuf = 0; p.coyote = 0; }
+    if (p.jumpBuf > 0 && p.coyote > 0) { p.vel.y = -JUMP_V; p.jumpBuf = 0; p.coyote = 0; if (p.onGround) Event(EV_JUMP, { Center(p.box).x, p.box.y + p.box.h }); }
     float g = (p.vel.y < 0 && !in.jumpH) ? GRAVITY * 2.2f : GRAVITY;
     p.vel.y = std::min(p.vel.y + g * dt, MAX_FALL);
 
-    // Stamina / HP regen
-    if (p.staminaDelay > 0) p.staminaDelay -= dt;
-    else p.stamina = std::min(30.0f, p.stamina + 15.0f * dt);
     p.hp = std::min(st.MaxHp(), p.hp + st.HpRegen() * dt);
 
     // Melee: 3-hit combo
     if (in.attack && p.attackT <= 0 && p.rollT <= 0) {
+        if (tired || p.stamina < 1) { if (noManaT <= 0) { Text({ Center(p.box).x, p.box.y - 12 }, "Too tired", { 255, 140, 110, 255 }); noManaT = 0.6f; } goto noSwing; }
         p.combo = p.comboWindow > 0 ? (p.combo % 3) + 1 : 1;
+        SpendStamina(p.combo == 3 ? 7.0f : 4.0f);
         p.attackT = p.combo == 3 ? 0.36f : 0.28f;
         p.comboWindow = p.attackT + 0.35f;
         p.swingId++;
         p.vel.x += p.facing * 60.0f;
     }
+noSwing:
     if (p.attackT > 0) {
         float dur = p.combo == 3 ? 0.36f : 0.28f, el = dur - p.attackT;
         if (el >= 0.05f && el <= 0.17f) {
@@ -247,23 +381,80 @@ void Game::UpdatePlayer(float dt) {
         p.attackT -= dt;
     }
 
-    // Bow
-    // Bow: a short draw (BOW_DRAW s), then the arrow is released; bowAnim drives the whole animation
-    if (in.bow && p.bowCd <= 0 && p.rollT <= 0 && p.attackT <= 0) {
-        p.bowCd = 0.5f; p.bowAnim = BOW_ANIM; p.drawT = BOW_DRAW;
-    }
-    if (p.drawT > 0 && (p.rollT > 0 || p.hurtFlash > 0)) { p.drawT = 0; p.bowAnim = 0; }   // interrupted
-    if (p.drawT > 0 && (p.drawT -= dt) <= 0) {
-        p.drawT = 0;
-        Arrow a;
-        a.pos = { Center(p.box).x + p.facing * 16.0f, p.box.y + 11 };
-        a.vel = { p.facing * 520.0f, -40 };
-        a.crit = rng.Chance(st.CritChance());
-        a.dmg = 9.0f * st.RangedMult() * (a.crit ? 1.75f : 1.0f);
-        arrows.push_back(a);
-    }
+    // Bow: press to draw; hold to charge (speed, damage, range; full draw = crit); release fires.
+    // A tap still fires a quick shot once the short draw (BOW_DRAW) is done. Arrows are aimed at the current target.
+    if (in.bow && !p.drawing && p.bowCd <= 0 && p.rollT <= 0 && p.attackT <= 0 && p.castT <= 0) { p.drawing = true; p.drawHold = 0; p.charge = 0; }
+    if (p.drawing && (p.rollT > 0 || p.hurtFlash > 0)) { p.drawing = false; p.bowAnim = 0; aimArc.clear(); }   // interrupted
+    if (p.drawing) {
+        p.drawHold += dt;
+        if (p.drawHold > BOW_DRAW) SpendStamina(9.0f * dt);   // holding a charged draw is tiring
+        const bool shaky = p.stamina <= 0;
+        if (!shaky) p.charge = std::clamp((p.drawHold - BOW_DRAW) / 0.84f, 0.0f, 1.0f);
+        p.bowAnim = BOW_ANIM - std::min(p.drawHold, BOW_DRAW - 0.001f);    // hold the full-draw pose
+        Enemy* t = FindTarget(560);
+        if (t && std::fabs(Center(t->box).x - Center(p.box).x) > 4) p.facing = Center(t->box).x < Center(p.box).x ? -1 : 1;
+        const Vec from = { Center(p.box).x + p.facing * 12.0f, p.box.y + 5 };   // at the bow grip: the skinned hero holds the bow at shoulder height
+        const float speed = 520.0f + 380.0f * p.charge;
+        const Vec v = ArrowVel(from, speed, t);
+        p.aimAng = std::atan2(-v.y, std::fabs(v.x));
+        aimArc.clear();
+        if (p.drawHold > BOW_DRAW) {                          // trajectory preview
+            Vec q = from, w = v;
+            for (int i = 0; i < 60; ++i) {
+                for (int k = 0; k < 3; ++k) { w.y += ARROW_G * 0.012f; q.x += w.x * 0.012f; q.y += w.y * 0.012f; }
+                if (lvl.IsSolid((int)(q.x / TILE), (int)(q.y / TILE))) break;
+                aimArc.push_back(q);
+            }
+        }
+        if ((!in.bowHeld || shaky) && p.drawHold >= BOW_DRAW) {
+            if (shaky && in.bowHeld) { p.charge *= 0.5f; Text({ Center(p.box).x, p.box.y - 12 }, "shaky!", { 255, 160, 120, 255 }); }
+            Arrow a;
+            a.pos = from; a.vel = v; a.charge = p.charge;
+            a.crit = p.charge >= 0.98f || rng.Chance(st.CritChance());
+            a.dmg = 9.0f * st.RangedMult() * (1.0f + 1.5f * p.charge) * (a.crit ? 1.75f : 1.0f);
+            a.life = 2.6f;
+            arrows.push_back(a);
+            p.drawing = false; p.bowCd = 0.34f; p.bowAnim = BOW_ANIM - BOW_DRAW; aimArc.clear();
+        }
+    } else p.aimAng *= 0.8f;
+    p.drawT = p.drawing ? 1.0f : 0.0f;                        // flag used elsewhere: slows movement, locks facing, blocks casting
 
+    if (in.spell >= 0) CastSpell(in.spell);
+
+    // ---- ledge grab: falling past the top of a ledge/branch while holding toward it
+    if (!p.onGround && p.vel.y > 0 && dir != 0 && p.hangCd <= 0 && p.rollT <= 0 && !tired && p.stamina > 2 && p.attackT <= 0 && !p.drawing) {
+        int cx = dir > 0 ? (int)((p.box.x + p.box.w + 3) / TILE) : (int)((p.box.x - 3) / TILE);
+        int r = (int)((p.box.y + 8) / TILE);
+        float top = r * (float)TILE;
+        bool ledge = lvl.At(cx, r) != world::Empty && lvl.At(cx, r - 1) == world::Empty && lvl.At(cx, r - 2) != world::Solid;
+        bool reach = top >= p.box.y - 2 && top <= p.box.y + 16;
+        int ownCol = dir > 0 ? (int)((p.box.x + p.box.w - 1) / TILE) : (int)((p.box.x + 1) / TILE);
+        if (ledge && reach && ownCol != cx && lvl.At(ownCol, r) == world::Empty) {
+            p.hanging = true; p.hangCol = cx; p.hangTop = top; p.facing = dir;
+            p.box.y = top - 4;
+            p.box.x = dir > 0 ? cx * (float)TILE - p.box.w - 0.5f : (cx + 1) * (float)TILE + 0.5f;
+            p.vel = {}; p.peakY = p.box.y;
+            return;
+        }
+    }
+    const bool wasOnGround = p.onGround; const float fallV = p.vel.y;
     world::MoveAndCollide(lvl, p.box, p.vel, dt, p.onGround, p.dropT > 0);
+    if (!wasOnGround && p.onGround && fallV > 300) Event(EV_LAND, { Center(p.box).x, p.box.y + p.box.h }, fallV);
+    if (!p.onGround) p.peakY = std::min(p.peakY, p.box.y);
+    else {
+        if (!wasOnGround) {                                   // falling damage beyond 5 tiles: 4% max HP per extra tile, a roll on landing cuts it to 40%
+            float tiles = (p.box.y - p.peakY) / TILE;
+            if (tiles > 5.0f) {
+                float dmg = st.MaxHp() * 0.04f * (tiles - 5.0f);
+                bool rolled = p.rollT > 0 || p.rollBuf > 0;
+                if (rolled) { dmg *= 0.4f; Text({ Center(p.box).x, p.box.y - 24 }, "ROLL!", { 160, 230, 255, 255 }); }
+                p.hp -= dmg; p.hurtFlash = 0.25f; shake = std::max(shake, 0.2f + 0.02f * tiles);
+                Text(Center(p.box), "-" + std::to_string((int)std::ceil(dmg)), { 255, 80, 80, 255 });
+                Event(EV_LAND, { Center(p.box).x, p.box.y + p.box.h }, 1400);
+            }
+        }
+        p.peakY = p.box.y;
+    }
     if (p.onGround) {
         int c0 = (int)(p.box.x / TILE), c1 = (int)((p.box.x + p.box.w) / TILE);
         int row = (int)((p.box.y + p.box.h + 1) / TILE);
@@ -274,7 +465,7 @@ void Game::UpdatePlayer(float dt) {
     if (p.box.y > lvl.PixelH() + 64) {
         p.invuln = 0;
         DamagePlayer(st.MaxHp() * 0.25f, 0);
-        p.box.x = p.lastSafe.x; p.box.y = p.lastSafe.y; p.vel = {};
+        p.box.x = p.lastSafe.x; p.box.y = p.lastSafe.y; p.vel = {}; p.peakY = p.box.y;
         p.invuln = 1.0f;
     }
 }
@@ -291,6 +482,17 @@ Game::Input Game::BotInput(float dt) {
         if (d < best) { best = d; near = &e; }
     }
     int col = (int)(pc.x / TILE), row = (int)((pl.box.y + pl.box.h + 2) / TILE);
+    if (near && best < 300 && std::fmod(botT, 0.5f) < dt) {         // spells, by priority
+        int close = 0;
+        for (const auto& e : enemies) if (Dist(Center(e.box), pc) < 100) close++;
+        auto Ok = [&](int s) { return pl.spellRank[s] > 0 && pl.spellCd[s] <= 0 && pl.mana >= SPELLS[s].cost; };
+        if (close >= 2 && Ok(SP_FROST)) in.spell = SP_FROST;
+        else if (best < 150 && close >= 2 && Ok(SP_ROOT)) in.spell = SP_ROOT;
+        else if (enemies.size() >= 3 && best < 250 && Ok(SP_LIGHTNING)) in.spell = SP_LIGHTNING;
+        else if (best > 80 && Ok(SP_FIRE)) in.spell = SP_FIRE;
+        if (in.spell >= 0 && (Center(near->box).x < pc.x ? -1 : 1) != pl.facing) { in.left = Center(near->box).x < pc.x; in.right = !in.left; }
+        if (in.spell >= 0) return in;
+    }
     if (near && best < 70) {
         bool left = Center(near->box).x < pc.x;
         if ((left ? -1 : 1) != pl.facing) { in.left = left; in.right = !left; }
@@ -372,8 +574,163 @@ void Game::SpawnWolf(float x, float th) {
     e.homeX = e.box.x;
     e.ai = Enemy::Chase;
     e.facing = Center(pl.box).x < e.box.x ? -1 : 1;
+    e.uid = ++uidNext;
     enemies.push_back(e);
     Burst(Center(e.box), { 90, 80, 70, 255 }, 6, 60);
+}
+
+void Game::SpendStamina(float c) {
+    pl.stamina -= c; pl.staminaDelay = 0.6f;
+    if (pl.stamina <= 0) {
+        pl.stamina = 0;
+        if (pl.exhaustT <= 0) { pl.exhaustT = 1.5f; Text({ Center(pl.box).x, pl.box.y - 22 }, "Exhausted!", { 255, 120, 90, 255 }); }
+    }
+}
+
+bool Game::TestLedgeGrab() {                                   // a 12x12 room with ground and a branch at row 6
+    lvl = world::Level{};
+    lvl.w = 12; lvl.h = 12; lvl.tiles.assign(144, world::Empty); lvl.surf.assign(12, 11);
+    for (int x = 0; x < 12; ++x) lvl.tiles[11 * 12 + x] = world::Solid;
+    for (int x = 6; x <= 8; ++x) lvl.tiles[6 * 12 + x] = world::Platform;
+    pl = Player{}; enemies.clear();
+    pl.box = { 6 * 32.0f - 18 - 2, 6 * 32.0f - 30, 18, 38 }; pl.vel = { 0, 40 }; pl.onGround = false; pl.stamina = 30;
+    Input hold{}; hold.right = true;
+    forcedInput = &hold;
+    bool hung = false;
+    for (int i = 0; i < 30 && !hung; ++i) { UpdatePlayer(1.0f / 60); hung = pl.hanging; if (std::getenv("LEDGE_DEBUG")) std::printf("f%d x %.1f y %.1f vx %.1f vy %.1f ground %d hang %d\n", i, pl.box.x, pl.box.y, pl.vel.x, pl.vel.y, pl.onGround, pl.hanging); }
+    Input up{}; up.jumpP = true;
+    forcedInput = &up;
+    UpdatePlayer(1.0f / 60);
+    forcedInput = nullptr;
+    bool onTop = !pl.hanging && std::fabs(pl.box.y + pl.box.h - 6 * 32.0f) < 1.0f && pl.box.x >= 6 * 32.0f;
+    return hung && onTop;
+}
+
+Enemy* Game::FindTarget(float range) {
+    const Vec pc = Center(pl.box);
+    if (lockUid >= 0) {
+        for (auto& e : enemies)
+            if (e.uid == lockUid && e.alive) {
+                Vec c = Center(e.box);
+                if (std::fabs(c.x - pc.x) < range * 1.4f && std::fabs(c.y - pc.y) < 420) return &e;
+            }
+        lockUid = -1;                                         // the locked target died or got away
+    }
+    Enemy* best = nullptr; float bs = 1e9f;
+    for (auto& e : enemies) {
+        if (!e.alive) continue;
+        Vec c = Center(e.box);
+        float dx = c.x - pc.x, dy = c.y - pc.y;
+        if (dx * pl.facing < -24 || std::fabs(dy) > 300) continue;
+        float d = std::sqrt(dx * dx + dy * dy);
+        if (d > range) continue;
+        float score = d + std::fabs(dy) * 0.6f;
+        if (score < bs) { bs = score; best = &e; }
+    }
+    return best;
+}
+
+void Game::CycleTarget() {                                    // Tab: lock onto the next enemy by distance (any direction)
+    const Vec pc = Center(pl.box);
+    std::vector<std::pair<float, int>> c;
+    for (const auto& e : enemies) {
+        if (!e.alive) continue;
+        Vec ec = Center(e.box);
+        float d = std::sqrt((ec.x - pc.x) * (ec.x - pc.x) + (ec.y - pc.y) * (ec.y - pc.y));
+        if (d < 600) c.push_back({ d, e.uid });
+    }
+    if (c.empty()) { lockUid = -1; return; }
+    std::sort(c.begin(), c.end());
+    size_t k = 0;
+    for (size_t i = 0; i < c.size(); ++i) if (c[i].second == lockUid) k = (i + 1) % c.size();
+    lockUid = c[k].second;
+}
+
+world::Vec Game::ArrowVel(Vec from, float speed, const Enemy* t) const {   // ballistic aim (low arc), leading a moving target
+    if (!t) return { pl.facing * speed, -40.0f * speed / 520.0f };
+    Vec tc = Center(t->box);
+    float lead = std::fabs(tc.x - from.x) / speed;
+    tc.x += t->vel.x * lead * 0.8f; tc.y += (t->flying ? t->vel.y * lead * 0.8f : 0.0f);
+    float x = tc.x - from.x, yUp = from.y - tc.y, ax = std::max(1.0f, std::fabs(x));
+    float v2 = speed * speed, disc = v2 * v2 - ARROW_G * (ARROW_G * ax * ax + 2 * yUp * v2);
+    float sx = x < 0 ? -1.0f : 1.0f;
+    if (disc < 0) return { sx * speed * 0.7071f, -speed * 0.7071f };      // out of range: 45 degrees
+    auto Reaches = [&](float th) {                           // does this arc get to the target before hitting the ground?
+        Vec q = from, w = { sx * speed * std::cos(th), -speed * std::sin(th) };
+        for (int i = 0; i < 300; ++i) {
+            w.y += ARROW_G * 0.01f; q.x += w.x * 0.01f; q.y += w.y * 0.01f;
+            if ((q.x - tc.x) * (q.x - tc.x) + (q.y - tc.y) * (q.y - tc.y) < 22 * 22) return true;
+            if (lvl.IsSolid((int)(q.x / TILE), (int)(q.y / TILE))) return false;
+        }
+        return false;
+    };
+    float lo = std::atan((v2 - std::sqrt(disc)) / (ARROW_G * ax)), hi = std::atan((v2 + std::sqrt(disc)) / (ARROW_G * ax));
+    float th = Reaches(lo) ? lo : Reaches(hi) ? hi : lo;     // prefer the flat shot, lob over an edge when it is blocked
+    return { sx * speed * std::cos(th), -speed * std::sin(th) };
+}
+
+void Game::SpawnBird(int tree) {                              // a hawk that guards the treetop nest
+    Enemy e;
+    e.flying = true; e.home = tree;
+    float m = rpg::EnemyMult(rpg::Threat(depth, pl.level));
+    Vec c = lvl.climbs[tree].cache;
+    e.box = { c.x - 17, c.y - 110, 34, 20 };
+    e.maxHp = e.hp = 40 * m; e.dmg = 14 * m; e.speed = 300; e.scale = 1;
+    e.xp = rpg::EnemyXp(70, depth, pl.level);
+    e.orbitA = rng.Float(0, 6.28f); e.bcd = 1.0f;
+    e.ai = Enemy::Recover;
+    e.uid = ++uidNext;
+    enemies.push_back(e);
+}
+
+void Game::UpdateBird(Enemy& e, float dt) {
+    const Vec nest = lvl.climbs[e.home].cache, home = { nest.x, nest.y - 80 };
+    const Vec c = Center(e.box), pc = Center(pl.box);
+    if (e.freezeT > 0 || e.rootT > 0) {                       // frozen solid: drops out of the sky
+        e.vel.x = 0;
+        e.vel.y = std::min(e.vel.y + GRAVITY * dt, MAX_FALL);
+        world::MoveAndCollide(lvl, e.box, e.vel, dt, e.onGround, false);
+        if (e.box.y > lvl.PixelH() + 64) { e.alive = false; kills++; GainXp(e.xp); }
+        e.bstate = 3;
+        return;
+    }
+    auto Norm = [](Vec v, float len) { float d = std::sqrt(v.x * v.x + v.y * v.y); return d < 1e-3f ? Vec{ 0, 0 } : Vec{ v.x / d * len, v.y / d * len }; };
+    auto Steer = [&](Vec want, float k) { e.vel.x += (want.x - e.vel.x) * std::min(1.0f, k * dt); e.vel.y += (want.y - e.vel.y) * std::min(1.0f, k * dt); };
+    e.bt += dt; e.bcd -= dt;
+    const auto& t = lvl.climbs[e.home];
+    const bool intruder = std::fabs(pc.x - nest.x) < 380 && pl.box.y + pl.box.h < t.groundRow * TILE - 100 && std::fabs(pc.y - c.y) < 420;
+    if (e.hurtT > 0 && e.bstate == 2) { e.bstate = 3; e.bt = 0; }
+    switch (e.bstate) {
+    case 0: {                                                 // circle the nest
+        e.orbitA += dt * 1.3f;
+        Vec tgt = { home.x + std::cos(e.orbitA) * 120, home.y + std::sin(e.orbitA * 2) * 30 };
+        Steer(Norm({ tgt.x - c.x, tgt.y - c.y }, std::min(260.0f, 3 * std::sqrt((tgt.x - c.x) * (tgt.x - c.x) + (tgt.y - c.y) * (tgt.y - c.y)))), 3);
+        if (intruder && e.bcd <= 0) { e.bstate = 1; e.bt = 0; Text({ c.x, c.y - 14 }, "SCREECH!", { 255, 200, 120, 255 }); }
+        break;
+    }
+    case 1:                                                   // wind-up: rear up, wings spread
+        Steer({ 0, -60 }, 6);
+        if (e.bt > 0.4f) { e.bstate = 2; e.bt = 0; e.dealtHit = false; e.vel = Norm({ pc.x - c.x, pc.y - c.y }, 460); }
+        break;
+    case 2:                                                   // dive at the player, homing a little
+        Steer(Norm({ pc.x - c.x, pc.y - c.y }, 460), 1.2f);
+        if (!e.dealtHit && Overlap(e.box, pl.box)) {
+            float kd = e.vel.x < 0 ? -1.0f : 1.0f;
+            DamagePlayer(e.dmg, kd);
+            pl.vel.x = kd * 420;                              // the hit can knock you off a branch
+            e.dealtHit = true; e.bstate = 3; e.bt = 0;
+        }
+        if (e.bt > 1.3f) { e.bstate = 3; e.bt = 0; }
+        break;
+    default:                                                  // return to the nest
+        Steer(Norm({ home.x - c.x, home.y - c.y }, 300), 3);
+        if (std::fabs(home.x - c.x) + std::fabs(home.y - c.y) < 60) { e.bstate = 0; e.bcd = rng.Float(1.6f, 3.0f); }
+        break;
+    }
+    if (std::fabs(e.vel.x) > 10) e.facing = e.vel.x < 0 ? -1 : 1;
+    e.box.x += e.vel.x * dt; e.box.y += e.vel.y * dt;
+    e.box.y = std::max(e.box.y, 4.0f);
+    e.lastHitT += dt;
 }
 
 // What is in front of an enemy's feet: 0 walkable (or a short step down), 1 a gap it can jump, 2 a drop it must not take
@@ -396,6 +753,18 @@ void Game::UpdateEnemies(float dt) {
         if (!e.alive) continue;
         e.hurtT = std::max(0.0f, e.hurtT - dt);
         e.aiT -= dt;
+        e.freezeT = std::max(0.0f, e.freezeT - dt); e.slowT = std::max(0.0f, e.slowT - dt); e.rootT = std::max(0.0f, e.rootT - dt);
+        if (e.burnT > 0) {
+            e.burnT -= dt; e.burnTick -= dt;
+            if (rng.Chance(dt * 14)) {                    // embers
+                Particle q; q.pos = { e.box.x + rng.Float(0, e.box.w), e.box.y + rng.Float(0, e.box.h * 0.6f) };
+                q.vel = { rng.Float(-20, 20), rng.Float(-160, -90) }; q.maxLife = q.life = rng.Float(0.2f, 0.4f); q.size = 1.6f;
+                q.col = rng.Chance(0.5f) ? Color{ 255, 150, 40, 255 } : Color{ 255, 220, 90, 255 }; parts.push_back(q);
+            }
+            if (e.burnTick <= 0) { e.burnTick = 0.5f; DamageEnemy(e, e.burnDps * 0.5f, false, 0, true); if (!e.alive) continue; }
+        }
+        if (e.flying) { UpdateBird(e, dt); continue; }
+        const bool held = e.freezeT > 0 || e.rootT > 0;
         Vec ec = Center(e.box);
         float dx = pc.x - ec.x, adx = std::fabs(dx);
         bool sameLevel = std::fabs(pc.y - ec.y) < 110;
@@ -404,7 +773,10 @@ void Game::UpdateEnemies(float dt) {
         bool wallAhead = lvl.IsSolid(frontCol, midRow);
         bool groundAhead = lvl.At(frontCol, footRow) != world::Empty;
 
-        if (e.hurtT <= 0) {
+        if (held) {                                        // frozen in ice / held by roots: no AI, no pounce
+            e.vel.x = 0;
+            if (e.ai == Enemy::Windup || e.ai == Enemy::Lunge) { e.ai = Enemy::Recover; e.aiT = 0.2f; }
+        } else if (e.hurtT <= 0) {
             switch (e.ai) {
             case Enemy::Patrol:
                 if (wallAhead || (!groundAhead && e.onGround) || std::fabs(ec.x - e.homeX) > 120) {
@@ -472,7 +844,10 @@ void Game::UpdateEnemies(float dt) {
             e.vel.x *= 0.92f;
         }
         e.vel.y = std::min(e.vel.y + GRAVITY * dt, MAX_FALL);
+        const float slowK = e.slowT > 0 && e.onGround ? 0.45f : 1.0f;     // frost slow (never mid-jump: a slowed leap would fall short)
+        e.vel.x *= slowK;
         world::MoveAndCollide(lvl, e.box, e.vel, dt, e.onGround, false);
+        e.vel.x /= slowK;
         if (e.box.y > lvl.PixelH() + 64) {
             e.alive = false;
             if (e.lastHitT < 1.5f) {                       // knocked into the pit by the player: counts as a kill
@@ -495,7 +870,7 @@ void Game::UpdateEnemies(float dt) {
             e.stuckX = e.box.x; e.stuckT = 0;
         }
 
-        if (Overlap(e.box, pl.box)) {
+        if (e.freezeT <= 0 && Overlap(e.box, pl.box)) {
             float kd = pc.x < Center(e.box).x ? -1.0f : 1.0f;
             if (e.ai == Enemy::Lunge && !e.dealtHit) { DamagePlayer(e.dmg, kd); e.dealtHit = true; }
             else if (e.ai != Enemy::Lunge) DamagePlayer(e.dmg * 0.4f, kd);
@@ -505,7 +880,7 @@ void Game::UpdateEnemies(float dt) {
     for (size_t i = 0; i < enemies.size(); ++i)
         for (size_t j = i + 1; j < enemies.size(); ++j) {
             Enemy &a = enemies[i], &b = enemies[j];
-            if (!a.alive || !b.alive || !Overlap(a.box, b.box)) continue;
+            if (!a.alive || !b.alive || a.flying || b.flying || !Overlap(a.box, b.box)) continue;
             float push = (Center(a.box).x < Center(b.box).x ? -1.0f : 1.0f) * 40.0f * dt;
             auto Safe = [&](const Enemy& e, float nx) {        // never shove a wolf into a wall or off its ledge
                 int r0 = (int)(e.box.y / TILE), r1 = (int)((e.box.y + e.box.h - 1) / TILE);
@@ -521,16 +896,25 @@ void Game::UpdateEnemies(float dt) {
     enemies.erase(std::remove_if(enemies.begin(), enemies.end(), [](const Enemy& e) { return !e.alive; }), enemies.end());
 }
 
-void Game::DamageEnemy(Enemy& e, float dmg, bool crit, float knockDir) {
+void Game::DamageEnemy(Enemy& e, float dmg, bool crit, float knockDir, bool dot) {
+    if (!dot && e.freezeT > 0) {                                   // hitting a frozen wolf shatters the ice
+        dmg *= 1.5f; crit = true; e.freezeT = 0;
+        Burst(Center(e.box), SPELLS[SP_FROST].col, 14, 170);
+        Text({ Center(e.box).x, e.box.y - 18 }, "SHATTER", SPELLS[SP_FROST].col);
+    }
     e.hp -= dmg;
     e.lastHitT = 0;
-    e.hurtT = 0.18f;
-    e.vel.x = knockDir * 260.0f / e.scale;
-    e.vel.y = -140.0f / e.scale;
-    if (e.form == 0 && !e.elite && e.ai == Enemy::Windup) { e.ai = Enemy::Recover; e.aiT = 0.3f; }   // base wolves get interrupted
-    Text({ Center(e.box).x, e.box.y - 6 }, std::to_string((int)std::lround(dmg)) + (crit ? "!" : ""),
-         crit ? Color{ 255, 210, 60, 255 } : Color{ 255, 255, 255, 255 });
-    Burst(Center(e.box), { 180, 30, 30, 255 }, crit ? 10 : 5, 140);
+    if (dot) {
+        Text({ Center(e.box).x, e.box.y - 6 }, std::to_string((int)std::lround(dmg)), { 255, 160, 70, 255 });
+    } else {
+        e.hurtT = 0.18f;
+        if (e.rootT <= 0) { e.vel.x = knockDir * 260.0f / e.scale; e.vel.y = -140.0f / e.scale; }
+        if (e.form == 0 && !e.elite && e.ai == Enemy::Windup) { e.ai = Enemy::Recover; e.aiT = 0.3f; }   // base wolves get interrupted
+        Text({ Center(e.box).x, e.box.y - 6 }, std::to_string((int)std::lround(dmg)) + (crit ? "!" : ""),
+             crit ? Color{ 255, 210, 60, 255 } : Color{ 255, 255, 255, 255 });
+        Burst(Center(e.box), { 150, 28, 28, 255 }, crit ? 6 : 3, 140);
+        Event(crit ? EV_CRIT : EV_HIT, Center(e.box), knockDir, WOLF[e.form].body);
+    }
     if (e.hp <= 0) {
         e.alive = false;
         kills++;
@@ -542,7 +926,14 @@ void Game::DamageEnemy(Enemy& e, float dmg, bool crit, float knockDir) {
             orbs.push_back(o);
         }
         if (rng.Chance(0.10f)) { Orb h; h.pos = Center(e.box); h.vel = { rng.Float(-80, 80), -220 }; h.heal = true; orbs.push_back(h); }
-        Burst(Center(e.box), WOLF[e.form].body, 16, 180);
+        if (++depthKills >= 3 && !levelScrollDropped) {          // every depth: the 3rd kill drops a spell scroll (a new spell while any is left)
+            levelScrollDropped = true;
+            size_t before = scrolls.size();
+            DropScroll(Center(e.box), pl.spellRank[SP_FIRE] == 0 ? SP_FIRE : -1);
+            if (scrolls.size() > before) Notice("A spell scroll dropped!", SPELLS[scrolls.back().spell].col);
+        } else if (rng.Chance(e.elite ? 0.3f : 0.015f)) DropScroll(Center(e.box));
+        Burst(Center(e.box), WOLF[e.form].body, 6, 180);
+        Event(EV_DEATH, Center(e.box), e.scale, WOLF[e.form].body);
     }
 }
 
@@ -552,7 +943,7 @@ void Game::UpdateProjectiles(float dt) {
     for (auto& a : arrows) {
         a.life -= dt;
         if (a.stuck) { if (a.life <= 0) a.alive = false; continue; }     // stuck in the ground / a cliff
-        a.vel.y += 300 * dt;
+        a.vel.y += ARROW_G * dt;
         a.pos.x += a.vel.x * dt; a.pos.y += a.vel.y * dt;
         if (a.life <= 0) { a.alive = false; continue; }
         if (lvl.IsSolid((int)(a.pos.x / TILE), (int)(a.pos.y / TILE)) || lvl.At((int)(a.pos.x / TILE), (int)(a.pos.y / TILE)) == world::Platform) {
@@ -616,6 +1007,237 @@ void Game::Text(Vec p, const std::string& s, Color c) {
     if (!s.empty()) texts.push_back({ p, s, c, 0 });
 }
 
+// ---------------------------------------------------------------- magic
+
+void Game::CastSpell(int sp) {
+    Player& p = pl;
+    const int rank = p.spellRank[sp];
+    const SpellDef& d = SPELLS[sp];
+    if (rank <= 0) { if (noManaT <= 0) { Notice(TextFormat("%s not learned yet - find its scroll", d.name), { 200, 200, 200, 255 }); noManaT = 0.6f; } return; }
+    if (p.spellCd[sp] > 0 || p.rollT > 0 || p.attackT > 0 || p.drawT > 0) return;
+    if (p.mana < d.cost) {
+        if (noManaT <= 0) { Text({ Center(p.box).x, p.box.y - 12 }, "No mana", { 110, 170, 255, 255 }); noManaT = 0.6f; }
+        return;
+    }
+    const float mult = p.st.SpellMult() * (1.0f + 0.25f * (rank - 1));
+    const Vec pc = Center(p.box), hand = { pc.x + p.facing * 16.0f, p.box.y + 14 };
+    const float feetY = p.box.y + p.box.h;
+
+    Enemy* tgt = FindTarget(560);
+    if (tgt && sp != SP_FROST && std::fabs(Center(tgt->box).x - pc.x) > 4) p.facing = Center(tgt->box).x < pc.x ? -1 : 1;
+    const Vec hand2 = { pc.x + p.facing * 16.0f, p.box.y + 14 };
+    if (sp == SP_FIRE) {
+        Bolt b; b.pos = hand2; b.vel = { p.facing * 470.0f, 0 }; b.dmg = 14.0f * mult;
+        if (tgt) {                                           // straight at the (predicted) target
+            Vec tc = Center(tgt->box);
+            float lead = std::sqrt((tc.x - hand2.x) * (tc.x - hand2.x) + (tc.y - hand2.y) * (tc.y - hand2.y)) / 470.0f;
+            tc.x += tgt->vel.x * lead * 0.8f; if (tgt->flying) tc.y += tgt->vel.y * lead * 0.8f;
+            float dx = tc.x - hand2.x, dy = tc.y - hand2.y, d = std::max(1.0f, std::sqrt(dx * dx + dy * dy));
+            b.vel = { dx / d * 470.0f, dy / d * 470.0f };
+        }
+        bolts.push_back(b);
+        Burst(hand, d.col, 5, 80);
+    } else if (sp == SP_FROST) {
+        p.novaT = 0.22f;                                      // gather frost overhead, then slam: ReleaseNova()
+    } else if (sp == SP_LIGHTNING) {
+        const Enemy* first = nullptr; float best = 1e9f;
+        if (tgt && Dist(Center(tgt->box), pc) < 320) first = tgt;
+        if (!first) for (const auto& e : enemies) {
+            Vec c = Center(e.box); float dx = (c.x - pc.x) * p.facing;
+            if (!e.alive || dx < -10 || dx > 290 || std::fabs(c.y - pc.y) > 130) continue;
+            float dd = Dist(c, pc); if (dd < best) { best = dd; first = &e; }
+        }
+        if (!first) { if (noManaT <= 0) { Text({ pc.x, p.box.y - 12 }, "No target", d.col); noManaT = 0.6f; } return; }
+        SpellFx f; f.id = ++fxIds; f.kind = SP_LIGHTNING; f.life = 0.3f; f.pts.push_back(hand);
+        std::vector<const Enemy*> chain{ first };
+        const int jumps = 3 + rank / 2;
+        while ((int)chain.size() <= jumps) {
+            const Enemy* nxt = nullptr; float bd = 1e9f;
+            for (const auto& e : enemies) {
+                if (!e.alive || std::find(chain.begin(), chain.end(), &e) != chain.end()) continue;
+                float dd = Dist(Center(e.box), Center(chain.back()->box));
+                if (dd < 150 && dd < bd) { bd = dd; nxt = &e; }
+            }
+            if (!nxt) break;
+            chain.push_back(nxt);
+        }
+        float dmg = 13.0f * mult;
+        for (const Enemy* ce : chain) {
+            Enemy& e = const_cast<Enemy&>(*ce);
+            f.pts.push_back(Center(e.box));
+            DamageEnemy(e, dmg, false, (float)p.facing * 0.4f);
+            Burst(Center(e.box), d.col, 6, 160);
+            dmg *= 0.8f;
+        }
+        fx.push_back(f);
+        hitStop = std::max(hitStop, 0.03f);
+    } else if (sp == SP_ROOT) {
+        const float len = 170.0f + 15.0f * rank;
+        float x0 = p.facing > 0 ? p.box.x + p.box.w : p.box.x - len, x1 = x0 + len;
+        float feetY = p.box.y + p.box.h;
+        if (tgt && !tgt->flying && std::fabs(Center(tgt->box).x - pc.x) < 360) {   // erupt under the target
+            x0 = Center(tgt->box).x - len * 0.5f; x1 = x0 + len; feetY = tgt->box.y + tgt->box.h;
+        }
+        for (auto& e : enemies) {
+            if (!e.alive || e.box.x + e.box.w < x0 || e.box.x > x1 || std::fabs(e.box.y + e.box.h - feetY) > 70) continue;
+            e.rootT = 2.0f + 0.3f * rank; e.vel = { 0, 0 };
+            DamageEnemy(e, 7.0f * mult, false, 0, true);
+        }
+        SpellFx f; f.id = ++fxIds; f.kind = SP_ROOT; f.a = { x0, feetY }; f.b = { x1, feetY }; f.life = 0.7f;
+        fx.push_back(f);
+        Burst({ (x0 + x1) / 2, feetY }, { 110, 85, 50, 255 }, 18, 160);
+    }
+    p.mana -= d.cost;
+    p.spellCd[sp] = d.cooldown;
+    p.castT = sp == SP_FROST ? 0.5f : 0.3f; p.castSpell = sp;
+    statCasts[sp]++;
+}
+
+void Game::ReleaseNova() {
+    Player& p = pl;
+    const int rank = std::max(1, p.spellRank[SP_FROST]);
+    const float mult = p.st.SpellMult() * (1.0f + 0.25f * (rank - 1));
+    const Vec pc = Center(p.box);
+    const float r = 100.0f + 10.0f * rank;
+    for (auto& e : enemies) {
+        if (!e.alive || Dist(Center(e.box), pc) > r + e.box.w / 2) continue;
+        DamageEnemy(e, 8.0f * mult, false, Center(e.box).x < pc.x ? -0.3f : 0.3f);
+        if (!e.alive) continue;
+        float fr = (1.4f + 0.2f * rank) * (e.elite || e.form == 2 ? 0.6f : 1.0f);
+        e.freezeT = fr; e.slowT = fr + 2.5f; e.vel = { 0, 0 };
+    }
+    SpellFx f; f.id = ++fxIds; f.kind = SP_FROST; f.a = { pc.x, p.box.y + p.box.h }; f.b = { r, 0 }; f.life = 0.5f;
+    fx.push_back(f);
+    shake = std::max(shake, 0.18f);
+    hitStop = std::max(hitStop, 0.04f);
+}
+
+void Game::DropScroll(Vec at, int force) {
+    int pick = -1; bool upgrade = false;
+    if (force >= 0 && pl.spellRank[force] == 0) pick = force;
+    if (pick < 0) {
+        std::vector<int> unknown, upgradable;
+        for (int i = 0; i < NSPELL; ++i) (pl.spellRank[i] == 0 ? unknown : upgradable).push_back(i);
+        for (const auto& s2 : scrolls)                     // don't drop a second copy of one already lying around
+            unknown.erase(std::remove(unknown.begin(), unknown.end(), s2.spell), unknown.end());
+        upgradable.erase(std::remove_if(upgradable.begin(), upgradable.end(), [&](int i) { return pl.spellRank[i] >= SPELL_MAX_RANK; }), upgradable.end());
+        if (!unknown.empty()) pick = unknown[rng.Int(0, (int)unknown.size() - 1)];
+        else if (!upgradable.empty()) { pick = upgradable[rng.Int(0, (int)upgradable.size() - 1)]; upgrade = true; }
+    }
+    if (pick < 0) return;
+    Scroll sc; sc.pos = at; sc.vel = { rng.Float(-60, 60), -260 }; sc.spell = pick; sc.upgrade = upgrade;
+    scrolls.push_back(sc);
+}
+
+void Game::UpdateSpells(float dt) {
+    auto Explode = [&](Bolt& b, Enemy* direct) {
+        b.alive = false;
+        for (auto& e : enemies) {
+            if (!e.alive) continue;
+            bool isDirect = &e == direct;
+            if (!isDirect && Dist(Center(e.box), b.pos) > 48 + e.box.w / 2) continue;
+            DamageEnemy(e, b.dmg * (isDirect ? 1.0f : 0.5f), false, b.vel.x < 0 ? -0.6f : 0.6f);
+            if (!e.alive) continue;
+            e.burnT = isDirect ? 3.0f : 1.5f; e.burnDps = b.dmg * 0.25f; e.burnTick = 0.5f;
+        }
+        SpellFx f; f.id = ++fxIds; f.kind = 4; f.a = b.pos; f.life = 0.35f; fx.push_back(f);
+        Burst(b.pos, SPELLS[SP_FIRE].col, 16, 200);
+        Burst(b.pos, { 255, 230, 120, 255 }, 8, 120);
+        shake = std::max(shake, 0.06f);
+    };
+    for (auto& b : bolts) {
+        b.life -= dt;
+        b.pos.x += b.vel.x * dt; b.pos.y += b.vel.y * dt;
+        if (rng.Chance(0.6f)) {                              // ember trail
+            Particle q; q.pos = { b.pos.x + rng.Float(-4, 4), b.pos.y + rng.Float(-4, 4) };
+            q.vel = { -b.vel.x * 0.1f + rng.Float(-30, 30), rng.Float(-70, -20) }; q.maxLife = q.life = rng.Float(0.15f, 0.35f); q.size = 1.5f;
+            q.col = rng.Chance(0.5f) ? Color{ 255, 120, 30, 255 } : Color{ 255, 210, 80, 255 }; parts.push_back(q);
+        }
+        if (b.life <= 0) { Explode(b, nullptr); continue; }
+        int tx = (int)(b.pos.x / TILE), ty = (int)(b.pos.y / TILE);
+        if (lvl.IsSolid(tx, ty)) { Explode(b, nullptr); continue; }
+        for (auto& e : enemies)
+            if (e.alive && b.pos.x >= e.box.x - 4 && b.pos.x <= e.box.x + e.box.w + 4 && b.pos.y >= e.box.y - 6 && b.pos.y <= e.box.y + e.box.h + 4) { Explode(b, &e); break; }
+    }
+    bolts.erase(std::remove_if(bolts.begin(), bolts.end(), [](const Bolt& b) { return !b.alive; }), bolts.end());
+
+    const Vec pc = Center(pl.box);
+    for (auto& sc : scrolls) {
+        sc.age += dt;
+        float dd = Dist(sc.pos, pc);
+        if (sc.age > 0.7f && dd < 170) {                        // drifts to the player, so it can't be missed
+            float k = std::min(1.0f, 7 * dt);
+            sc.vel.x += ((pc.x - sc.pos.x) / std::max(dd, 1.0f) * 420 - sc.vel.x) * k;
+            sc.vel.y += ((pc.y - sc.pos.y) / std::max(dd, 1.0f) * 420 - sc.vel.y) * k;
+        } else {
+            int tx = (int)(sc.pos.x / TILE), ty = (int)((sc.pos.y + 10 + sc.vel.y * dt) / TILE);
+            if (lvl.At(tx, ty) != world::Empty && sc.vel.y > 0) sc.vel = {};
+            else sc.vel.y = std::min(sc.vel.y + 700 * dt, 500.0f);
+            if (sc.vel.y == 0) sc.vel.x = 0;
+        }
+        sc.pos.x += sc.vel.x * dt; sc.pos.y += sc.vel.y * dt;
+        if (sc.pos.y > lvl.PixelH() + 32) { sc.pos = { pl.lastSafe.x + pl.box.w / 2, pl.lastSafe.y - 60 }; sc.vel = {}; }   // fell into a pit: bring it back
+        if (sc.age > 0.4f && Dist(sc.pos, pc) < 26) {
+            sc.alive = false;
+            const SpellDef& d = SPELLS[sc.spell];
+            int& r = pl.spellRank[sc.spell];
+            if (r == 0) { r = 1; Notice(TextFormat("Learned %s  -  press %d", d.name, sc.spell + 1), d.col); }
+            else { r = std::min(SPELL_MAX_RANK, r + 1); Notice(TextFormat("%s rank %d", d.name, r), d.col); }
+            pl.mana = pl.st.MaxMana();
+            Burst(pc, d.col, 30, 220);
+        }
+    }
+    scrolls.erase(std::remove_if(scrolls.begin(), scrolls.end(), [](const Scroll& s2) { return !s2.alive; }), scrolls.end());
+
+    for (auto& f : fx) f.t += dt;
+    fx.erase(std::remove_if(fx.begin(), fx.end(), [](const SpellFx& f) { return f.t >= f.life; }), fx.end());
+}
+
+// ---------------------------------------------------------------- climbing trees
+
+void Game::UpdateClimbs(float dt) {
+    const int footRow = (int)((pl.box.y + pl.box.h + 1) / TILE);
+    for (size_t i = 0; i < lvl.crumbles.size(); ++i) {
+        const world::Crumble& c = lvl.crumbles[i];
+        auto Set = [&](uint8_t t) { for (int x = c.x0; x <= c.x1; ++x) lvl.tiles[(size_t)c.row * lvl.w + x] = t; };
+        if (crumbleGone[i] > 0) {
+            crumbleGone[i] -= dt;
+            if (crumbleGone[i] <= 0) {                           // grows back, but never inside the player
+                Box zone{ c.x0 * (float)TILE, c.row * (float)TILE, (c.x1 - c.x0 + 1) * (float)TILE, (float)TILE };
+                if (Overlap(zone, pl.box)) crumbleGone[i] = 0.2f; else Set(world::Platform);
+            }
+            continue;
+        }
+        bool on = pl.onGround && footRow == c.row && pl.box.x + pl.box.w > c.x0 * TILE && pl.box.x < (c.x1 + 1) * TILE;
+        if (on) {
+            if (crumbleT[i] == 0) Burst({ (c.x0 + c.x1 + 1) * 0.5f * TILE, c.row * (float)TILE }, { 120, 92, 60, 255 }, 5, 50);
+            crumbleT[i] += dt;
+        } else crumbleT[i] = std::max(0.0f, crumbleT[i] - dt * 0.4f);
+        if (crumbleT[i] > 0.55f) {                              // snap!
+            Set(world::Empty);
+            crumbleT[i] = 0; crumbleGone[i] = 4.0f;
+            for (int x = c.x0; x <= c.x1; ++x) Event(EV_BREAK, { (x + 0.5f) * TILE, c.row * (float)TILE + 4 });
+            Text({ (c.x0 + c.x1 + 1) * 0.5f * TILE, c.row * (float)TILE - 10 }, "crack!", { 220, 190, 140, 255 });
+            shake = std::max(shake, 0.08f);
+        }
+    }
+    const Vec pc = Center(pl.box);
+    for (size_t i = 0; i < lvl.climbs.size(); ++i) {           // treetop treasure
+        if (cacheOpen[i]) continue;
+        Vec cp = lvl.climbs[i].cache;
+        if (std::fabs(pc.x - cp.x) > 30 || std::fabs(pl.box.y + pl.box.h - cp.y) > 24) continue;
+        cacheOpen[i] = true;
+        int xp = 60 + 45 * depth;
+        for (int k = 0; k < 5; ++k) { Orb o; o.pos = { cp.x, cp.y - 16 }; o.vel = { rng.Float(-140, 140), rng.Float(-320, -160) }; o.xp = xp / 5; orbs.push_back(o); }
+        Orb h; h.pos = { cp.x, cp.y - 16 }; h.vel = { 0, -260 }; h.heal = true; orbs.push_back(h);
+        DropScroll({ cp.x, cp.y - 20 });
+        pl.attrPoints += 1;
+        pl.mana = pl.st.MaxMana();
+        Notice("Treetop treasure!  Golden acorn: +1 attribute point", { 255, 215, 90, 255 });
+        Burst({ cp.x, cp.y - 10 }, { 255, 215, 90, 255 }, 40, 260);
+    }
+}
+
 // ---------------------------------------------------------------- rendering
 
 void Game::DrawHud() {
@@ -624,12 +1246,46 @@ void Game::DrawHud() {
     DrawRectangle(10, 10, (int)(120 * std::max(0.0f, pl.hp) / maxHp), 8, { 200, 50, 60, 255 });
     DrawText(TextFormat("%d/%d", (int)std::ceil(std::max(0.0f, pl.hp)), (int)maxHp), 14, 9, 10, WHITE);
     DrawRectangle(8, 22, 124, 6, { 0, 0, 0, 160 });
-    DrawRectangle(10, 23, (int)(120 * pl.stamina / 30.0f), 4, { 90, 200, 110, 255 });
+    bool exh = pl.exhaustT > 0 && std::fmod(time, 0.25f) < 0.13f;
+    DrawRectangle(10, 23, (int)(120 * pl.stamina / pl.st.MaxStamina()), 4, exh ? Color{ 230, 70, 60, 255 } : pl.sprinting ? Color{ 160, 240, 140, 255 } : Color{ 90, 200, 110, 255 });
+    DrawRectangle(8, 29, 124, 7, { 0, 0, 0, 160 });
+    DrawRectangle(10, 30, (int)(120 * pl.mana / pl.st.MaxMana()), 5, { 70, 130, 255, 255 });
     DrawText(TextFormat("Lv %d", pl.level), 138, 9, 10, { 255, 230, 140, 255 });
+
+    // spell bar: keys 1-4
+    const int SZ = 24, GAP = 4, bx0 = 8, by = 40;
+    for (int i = 0; i < NSPELL; ++i) {
+        const SpellDef& d = SPELLS[i];
+        int x = bx0 + i * (SZ + GAP), cx = x + SZ / 2, cy = by + SZ / 2;
+        bool known = pl.spellRank[i] > 0, ready = known && pl.spellCd[i] <= 0 && pl.mana >= d.cost;
+        DrawRectangle(x, by, SZ, SZ, { 10, 10, 16, 190 });
+        Color c = known ? d.col : Color{ 80, 80, 90, 255 };
+        if (known && !ready) c = { (unsigned char)(c.r / 2), (unsigned char)(c.g / 2), (unsigned char)(c.b / 2), 255 };
+        DrawSpellIcon(i, (float)cx, (float)cy, c, known);
+        if (known && pl.spellCd[i] > 0) {
+            float k = pl.spellCd[i] / d.cooldown;
+            DrawRectangle(x, by + (int)(SZ * (1 - k)), SZ, (int)(SZ * k) + 1, { 0, 0, 0, 140 });
+        }
+        if (!known) DrawText("?", cx - 3, cy - 5, 10, { 150, 150, 160, 255 });
+        DrawRectangleLines(x, by, SZ, SZ, ready ? d.col : Color{ 90, 90, 100, 255 });
+        DrawText(TextFormat("%d", i + 1), x + 2, by + 1, 10, WHITE);
+        if (known) {
+            for (int k = 0; k < pl.spellRank[i]; ++k) DrawRectangle(x + 3 + k * 4, by + SZ - 4, 3, 2, d.col);
+            DrawText(TextFormat("%d", (int)d.cost), x + SZ - MeasureText(TextFormat("%d", (int)d.cost), 10) - 2, by + 1, 10, { 140, 180, 255, 255 });
+        }
+    }
+    if (msgT > 0) {
+        Color c = msgCol; c.a = (unsigned char)(255 * std::min(1.0f, msgT));
+        int w = MeasureText(msg.c_str(), 20);
+        DrawRectangle(VW / 2 - w / 2 - 8, 132, w + 16, 26, { 0, 0, 0, (unsigned char)(130 * std::min(1.0f, msgT)) });
+        DrawText(msg.c_str(), VW / 2 - w / 2, 135, 20, c);
+    }
 
     const char* right = TextFormat("Depth %d   Threat %.1f   Kills %d", depth, threat, kills);
     DrawRectangle(VW - MeasureText(right, 10) - 14, 6, MeasureText(right, 10) + 10, 15, { 0, 0, 0, 120 });
     DrawText(right, VW - MeasureText(right, 10) - 8, 9, 10, WHITE);
+    const char* fps = TextFormat("%d FPS", GetFPS());                          // small debug counter
+    DrawText(fps, VW - MeasureText(fps, 10) - 8, 24, 10, { 160, 255, 160, 170 });
 
     int need = rpg::XpToNext(pl.level);
     DrawRectangle(0, VH - 5, VW, 5, { 0, 0, 0, 170 });
@@ -637,7 +1293,7 @@ void Game::DrawHud() {
     DrawText(TextFormat("XP %d / %d", pl.xp, need), 8, VH - 16, 10, { 210, 190, 255, 255 });
 
     if (pl.attrPoints > 0 && std::fmod(time, 1.0f) < 0.7f) {
-        const char* t = TextFormat("+%d attribute points  [TAB]", pl.attrPoints);
+        const char* t = TextFormat("+%d attribute points  [C]", pl.attrPoints);
         DrawText(t, VW - MeasureText(t, 10) - 8, VH - 16, 10, { 255, 220, 80, 255 });
     }
     if (banner > 0) {
@@ -649,24 +1305,167 @@ void Game::DrawHud() {
 }
 
 void Game::DrawCharPanel() {
+    const Color gold = { 214, 176, 104, 255 }, goldDim = { 120, 96, 60, 255 }, ink = { 18, 16, 24, 246 }, text = { 226, 222, 210, 255 }, mute = { 150, 146, 150, 255 };
+    const float pulse = 0.5f + 0.5f * std::sin(time * 5);
     DrawRectangle(0, 0, VW, VH, { 0, 0, 0, 150 });
-    DrawRectangle(170, 50, 300, 250, { 26, 24, 34, 240 });
-    DrawRectangleLines(170, 50, 300, 250, { 200, 170, 110, 255 });
-    DrawText("CHARACTER", 184, 60, 20, { 255, 230, 160, 255 });
-    DrawText(TextFormat("Level %d    Points: %d    Skill pts: %d", pl.level, pl.attrPoints, pl.skillPoints), 184, 86, 10, WHITE);
-    const rpg::Stats& s = pl.st;
-    const char* names[5] = { "1  Strength", "2  Dexterity", "3  Intellect", "4  Vitality", "5  Agility" };
-    int vals[5] = { s.str, s.dex, s.intl, s.vit, s.agi };
-    const char* eff[5] = {
-        TextFormat("melee x%.2f", s.MeleeMult()), TextFormat("ranged x%.2f  crit %.1f%%", s.RangedMult(), s.CritChance() * 100),
-        "spells arrive in M1", TextFormat("max HP %d", (int)s.MaxHp()), TextFormat("speed %d", (int)s.MoveSpeed()) };
-    for (int i = 0; i < 5; ++i) {
-        int y = 110 + i * 24;
-        DrawText(names[i], 184, y, 10, pl.attrPoints > 0 ? Color{ 255, 220, 80, 255 } : LIGHTGRAY);
-        DrawText(TextFormat("%d", vals[i]), 290, y, 10, WHITE);
-        DrawText(eff[i], 320, y, 10, GRAY);
+    // ---- ornate frame
+    Rectangle P = { (float)CP_X, (float)CP_Y, (float)CP_W, (float)CP_H };
+    DrawRectangleRec(P, ink);
+    DrawRectangleGradientV(CP_X, CP_Y, CP_W, 44, { 70, 52, 30, 110 }, { 0, 0, 0, 0 });
+    DrawRectangleLinesEx(P, 1.5f, gold);
+    DrawRectangleLinesEx({ P.x + 4, P.y + 4, P.width - 8, P.height - 8 }, 1, goldDim);
+    for (int k = 0; k < 4; ++k) {                                 // corner gems
+        Vector2 c = { P.x + (k % 2 ? P.width : 0), P.y + (k / 2 ? P.height : 0) };
+        DrawPoly(c, 4, 6, 0, gold); DrawPoly(c, 4, 3, 0, { 170, 40, 40, 255 });
     }
-    DrawText("Press 1-5 to spend points.  TAB to close.", 184, 280, 10, GRAY);
+    auto Section = [&](const char* t, float x, float y, float w) {
+        DrawText(t, (int)x, (int)y, 10, gold);
+        float tx = x + MeasureText(t, 10) + 6;
+        DrawLineEx({ tx, y + 5 }, { x + w, y + 5 }, 1, goldDim);
+    };
+    // ---- header
+    DrawText("CHARACTER", CP_X + 14, CP_Y + 10, 20, { 255, 228, 160, 255 });
+    DrawLineEx({ (float)CP_X + 10, (float)CP_Y + 34 }, { (float)CP_X + CP_W - 10, (float)CP_Y + 34 }, 1, goldDim);
+    DrawPoly({ CP_X + CP_W / 2.0f, (float)CP_Y + 34 }, 4, 3.5f, 0, gold);
+    {
+        float x = (float)CP_X + CP_W - 14;
+        auto Badge = [&](const char* t, int n, Color c, bool glow) {
+            const char* s2 = TextFormat("%d %s", n, t);
+            float w = (float)MeasureText(s2, 10) + 14;
+            x -= w;
+            Color bg = glow ? Color{ (unsigned char)(70 + 40 * pulse), (unsigned char)(54 + 30 * pulse), 20, 255 } : Color{ 36, 34, 42, 255 };
+            DrawRectangleRounded({ x, (float)CP_Y + 10, w, 16 }, 0.5f, 6, bg);
+            DrawRectangleRoundedLinesEx({ x, (float)CP_Y + 10, w, 16 }, 0.5f, 6, 1, glow ? c : Color{ 80, 78, 90, 255 });
+            DrawText(s2, (int)x + 7, CP_Y + 13, 10, glow ? c : mute);
+            x -= 6;
+        };
+        Badge(pl.skillPoints == 1 ? "SKILL POINT" : "SKILL POINTS", pl.skillPoints, { 140, 200, 255, 255 }, pl.skillPoints > 0);
+        Badge(pl.attrPoints == 1 ? "ATTRIBUTE POINT" : "ATTRIBUTE POINTS", pl.attrPoints, { 255, 220, 110, 255 }, pl.attrPoints > 0);
+    }
+    const rpg::Stats& st = pl.st;
+    // ---- hero card (left column)
+    const float LX = CP_X + 12, LW = 168;
+    {
+        Vector2 b = { LX + 18, (float)CP_Y + 58 };                // level badge
+        DrawCircleV(b, 17, gold); DrawCircleV(b, 15, { 40, 32, 24, 255 }); DrawCircleLinesV(b, 12.5f, goldDim);
+        const char* lv = TextFormat("%d", pl.level);
+        DrawText(lv, (int)(b.x - MeasureText(lv, 20) / 2.0f), (int)b.y - 9, 20, { 255, 230, 150, 255 });
+        DrawText("LEVEL", (int)LX + 42, CP_Y + 44, 10, gold);
+        int need = rpg::XpToNext(pl.level);
+        DrawRectangle((int)LX + 42, CP_Y + 57, 120, 6, { 30, 26, 40, 255 });
+        DrawRectangleGradientH((int)LX + 42, CP_Y + 57, (int)(120.0f * pl.xp / need), 6, { 120, 70, 220, 255 }, { 200, 150, 255, 255 });
+        DrawRectangleLines((int)LX + 42, CP_Y + 57, 120, 6, { 80, 70, 110, 255 });
+        DrawText(TextFormat("%d / %d XP", pl.xp, need), (int)LX + 42, CP_Y + 66, 10, mute);
+    }
+    auto Bar = [&](float y, const char* name, float v, float mx, Color c0, Color c1) {
+        DrawText(name, (int)LX, (int)y, 10, text);
+        const char* val = TextFormat("%d / %d", (int)std::ceil(std::max(0.0f, v)), (int)mx);
+        DrawText(val, (int)(LX + LW - MeasureText(val, 10)), (int)y, 10, mute);
+        DrawRectangle((int)LX, (int)y + 12, (int)LW, 5, { 30, 26, 36, 255 });
+        DrawRectangleGradientH((int)LX, (int)y + 12, (int)(LW * std::clamp(v / mx, 0.0f, 1.0f)), 5, c0, c1);
+    };
+    Bar(CP_Y + 86.0f, "Health", pl.hp, st.MaxHp(), { 170, 30, 40, 255 }, { 240, 80, 80, 255 });
+    Bar(CP_Y + 108.0f, "Mana", pl.mana, st.MaxMana(), { 40, 80, 200, 255 }, { 100, 170, 255, 255 });
+    Bar(CP_Y + 130.0f, "Stamina", pl.stamina, st.MaxStamina(), { 40, 140, 70, 255 }, { 120, 220, 120, 255 });
+    Section("COMBAT", LX, CP_Y + 156.0f, LW);
+    struct Line { const char* k; std::string v; };
+    const Line combat[6] = {
+        { "Sword hit", TextFormat("%d  (3rd hit %d)", (int)std::lround(12 * st.MeleeMult()), (int)std::lround(18 * st.MeleeMult())) },
+        { "Arrow", TextFormat("%d  (full draw %d)", (int)std::lround(9 * st.RangedMult()), (int)std::lround(22.5f * st.RangedMult())) },
+        { "Spell power", TextFormat("x%.2f", st.SpellMult()) },
+        { "Crit chance", TextFormat("%.1f%%  (x1.75)", st.CritChance() * 100) },
+        { "Run speed", TextFormat("%d", (int)st.MoveSpeed()) },
+        { "Roll cooldown", TextFormat("%.2f s", st.RollCooldown()) },
+    };
+    for (int i = 0; i < 6; ++i) {
+        float y = CP_Y + 170.0f + i * 13;
+        DrawText(combat[i].k, (int)LX, (int)y, 10, mute);
+        DrawText(combat[i].v.c_str(), (int)(LX + LW - MeasureText(combat[i].v.c_str(), 10)), (int)y, 10, text);
+    }
+    Section("JOURNEY", LX, CP_Y + 254.0f, LW);
+    const char* jv[3] = { TextFormat("%d", depth), TextFormat("%d", kills), BiomeName(depth) };
+    const char* jk[3] = { "Depth", "Kills", "Region" };
+    for (int i = 0; i < 3; ++i) {
+        std::string v = jv[i];
+        DrawText(jk[i], (int)LX, CP_Y + 268 + i * 13, 10, mute);
+        DrawText(v.c_str(), (int)(LX + LW - MeasureText(v.c_str(), 10)), CP_Y + 268 + i * 13, 10, text);
+    }
+    DrawLineEx({ LX + LW + 10, (float)CP_Y + 42 }, { LX + LW + 10, (float)CP_Y + CP_H - 26 }, 1, { 60, 52, 44, 255 });
+    // ---- attribute cards
+    struct Attr { const char* name; int val; std::string now, plus; Color col; };
+    const Attr at[5] = {
+        { "STRENGTH",  st.str,  TextFormat("Sword damage x%.2f", st.MeleeMult()), "+2% sword damage", { 235, 110, 90, 255 } },
+        { "DEXTERITY", st.dex,  TextFormat("Bow x%.2f   Crit %.1f%%", st.RangedMult(), st.CritChance() * 100), "+2% bow  +0.5% crit", { 120, 220, 120, 255 } },
+        { "INTELLECT", st.intl, TextFormat("Mana %d  Regen %.2f/s  Spells x%.2f", (int)st.MaxMana(), st.ManaRegen(), st.SpellMult()), "+3 mana  +0.25/s  +3% spells", { 120, 170, 255, 255 } },
+        { "VITALITY",  st.vit,  TextFormat("Max HP %d   Regen %.1f/s", (int)st.MaxHp(), st.HpRegen()), "+10 max HP  +0.2 HP/s", { 255, 140, 160, 255 } },
+        { "AGILITY",   st.agi,  TextFormat("Speed %d   Stamina %d   Regen %.1f/s", (int)st.MoveSpeed(), (int)st.MaxStamina(), st.StaminaRegen()), "+1% speed  +2 stamina  +0.6/s", { 255, 205, 100, 255 } },
+    };
+    const bool canA = pl.attrPoints > 0;
+    for (int i = 0; i < 5; ++i) {
+        Rectangle r = AttrRect(i);
+        bool hov = panelHover == i;
+        Color c = at[i].col;
+        DrawRectangleRec(r, { 30, 28, 38, 255 });
+        DrawRectangleGradientH((int)r.x, (int)r.y, (int)(r.width * 0.6f), (int)r.height, { c.r, c.g, c.b, (unsigned char)(hov ? 46 : 26) }, { c.r, c.g, c.b, 0 });
+        DrawRectangle((int)r.x, (int)r.y, 3, (int)r.height, c);
+        if (hov || panelFlash[i] > 0) DrawRectangleLinesEx(r, 1, { c.r, c.g, c.b, (unsigned char)(hov ? 200 : 255) });
+        if (panelFlash[i] > 0) DrawRectangleRec(r, { 255, 255, 255, (unsigned char)(160 * panelFlash[i] / 0.35f) });
+        KeyCap(r.x + 8, r.y + 4, TextFormat("%d", i + 1), canA);
+        DrawAttrIcon(i, r.x + 14, r.y + 26, c);
+        DrawText(at[i].name, (int)r.x + 28, (int)r.y + 4, 10, c);
+        DrawText(TextFormat("%d", at[i].val), (int)r.x + 28, (int)r.y + 16, 20, text);
+        DrawRectangle((int)r.x + 52, (int)r.y + 29, 40, 3, { 20, 18, 26, 255 });
+        DrawRectangle((int)r.x + 52, (int)r.y + 29, (int)(40 * std::min(1.0f, at[i].val / 30.0f)), 3, c);
+        DrawText(at[i].now.c_str(), (int)r.x + 112, (int)r.y + 7, 10, text);
+        DrawText(TextFormat("next:  %s", at[i].plus.c_str()), (int)r.x + 112, (int)r.y + 22, 10, canA ? Color{ 130, 235, 140, 255 } : Color{ 100, 130, 105, 255 });
+        if (canA) {                                               // pulsing "+" to spend
+            Vector2 pc = { r.x + r.width - 13, r.y + r.height / 2 };
+            DrawCircleV(pc, 7 + (hov ? 1.5f : pulse), { 60, 150, 70, (unsigned char)(hov ? 255 : 200) });
+            DrawRectangle((int)pc.x - 4, (int)pc.y - 1, 8, 2, WHITE); DrawRectangle((int)pc.x - 1, (int)pc.y - 4, 2, 8, WHITE);
+        }
+    }
+    // ---- spell cards
+    Section("SPELLS", (float)CP_AX, CP_Y + 250.0f, (float)CP_AW);
+    const char* shortName[NSPELL] = { "Firebolt", "Frost Nova", "Lightning", "Root Snare" };
+    const bool canS = pl.skillPoints > 0;
+    for (int i = 0; i < NSPELL; ++i) {
+        Rectangle r = SpellRect(i);
+        const SpellDef& d = SPELLS[i];
+        bool known = pl.spellRank[i] > 0, hov = panelHover == 5 + i, up = known && canS && pl.spellRank[i] < SPELL_MAX_RANK;
+        DrawRectangleRec(r, known ? Color{ 32, 30, 40, 255 } : Color{ 24, 22, 28, 255 });
+        if (known) DrawRectangleGradientV((int)r.x, (int)r.y, (int)r.width, (int)r.height, { d.col.r, d.col.g, d.col.b, (unsigned char)(hov ? 50 : 28) }, { 0, 0, 0, 0 });
+        DrawRectangleLinesEx(r, 1, known ? (hov ? d.col : Color{ (unsigned char)(d.col.r / 2), (unsigned char)(d.col.g / 2), (unsigned char)(d.col.b / 2), 255 }) : Color{ 60, 58, 66, 255 });
+        if (panelFlash[5 + i] > 0) DrawRectangleRec(r, { 255, 255, 255, (unsigned char)(160 * panelFlash[5 + i] / 0.35f) });
+        KeyCap(r.x + 3, r.y + 3, TextFormat("%d", i + 6), up);
+        if (known) {
+            DrawSpellIcon(i, r.x + 12, r.y + 26, d.col, true);
+            DrawText(shortName[i], (int)r.x + 25, (int)r.y + 4, 10, d.col);
+            for (int k = 0; k < SPELL_MAX_RANK; ++k)
+                DrawRectangle((int)r.x + 25 + k * 7, (int)r.y + 17, 5, 4, k < pl.spellRank[i] ? d.col : Color{ 60, 58, 66, 255 });
+            DrawText(TextFormat("%d mana", (int)d.cost), (int)r.x + 25, (int)r.y + 25, 10, { 140, 180, 255, 255 });
+            if (up) { Vector2 pc = { r.x + r.width - 8, r.y + 8 }; DrawCircleV(pc, 5 + pulse, { 60, 110, 170, 230 }); DrawRectangle((int)pc.x - 3, (int)pc.y - 1, 6, 2, WHITE); DrawRectangle((int)pc.x - 1, (int)pc.y - 3, 2, 6, WHITE); }
+        } else {                                                  // locked: padlock + hint
+            float lx = r.x + 12, ly = r.y + 26;
+            DrawRing({ lx, ly - 3 }, 3, 4.5f, 180, 360, 8, { 110, 108, 118, 255 });
+            DrawRectangle((int)lx - 5, (int)ly - 2, 10, 8, { 110, 108, 118, 255 });
+            DrawText("???", (int)r.x + 25, (int)r.y + 6, 10, mute);
+            DrawText("find scroll", (int)r.x + 25, (int)r.y + 21, 10, { 110, 108, 118, 255 });
+        }
+    }
+    // ---- footer hints
+    float fx = CP_X + 14, fy = CP_Y + CP_H - 19;
+    auto Hint = [&](const char* k, const char* t) {
+        float w = (float)MeasureText(k, 10) + 8;
+        DrawRectangleRounded({ fx, fy - 1, w, 12 }, 0.3f, 4, { 40, 38, 46, 255 });
+        DrawText(k, (int)fx + 4, (int)fy, 10, { 230, 200, 130, 255 });
+        fx += w + 4;
+        DrawText(t, (int)fx, (int)fy, 10, mute);
+        fx += MeasureText(t, 10) + 14;
+    };
+    Hint("1-5", "spend attribute");
+    Hint("6-9", "rank up spell");
+    Hint("CLICK", "a card");
+    Hint("C", "close");
 }
 
 void Game::DrawOverlay() {
@@ -676,8 +1475,8 @@ void Game::DrawOverlay() {
         DrawRectangle(0, 0, VW, VH, { 0, 0, 0, 110 });
         DrawText("HOLLOWROOT", VW / 2 - MeasureText("HOLLOWROOT", 40) / 2, 70, 40, { 255, 230, 160, 255 });
         DrawText("prototype M0", VW / 2 - MeasureText("prototype M0", 10) / 2, 116, 10, LIGHTGRAY);
-        const char* lines[] = { "A/D move    SPACE jump", "J / Left mouse  sword combo    K / Right mouse  bow",
-                                "SHIFT dodge roll    TAB character    ESC pause", "", "Press ENTER to descend" };
+        const char* lines[] = { "A/D move    SPACE jump (grab ledges while falling, SPACE to pull up)", "Q / Left mouse  sword combo    W / Right mouse  bow (hold to charge)",
+                                "1-4 spells   E/SHIFT roll (hold SHIFT: sprint)   TAB target   C character   F11 full screen", "", "Press ENTER to descend" };
         for (int i = 0; i < 5; ++i)
             DrawText(lines[i], VW / 2 - MeasureText(lines[i], 10) / 2, 170 + i * 18, 10, i == 4 ? Color{ 255, 220, 80, 255 } : WHITE);
         break;
@@ -709,8 +1508,9 @@ void Game::Sim(float seconds, int startDepth) {
         maxDepth = std::max(maxDepth, depth);
         if (state == State::Dead) { deaths++; StartRun(); }
     }
-    char line[200];
-    std::snprintf(line, sizeof line, "SIM %.0fs: kills %d, enemy self-falls %d, climbs %d (failed %d), stuck-seconds %d, player deaths %d, max depth %d, level %d\n", seconds, kills, statFalls, statClimbs, statClimbFails, statStuck, deaths, maxDepth, pl.level);
+    char line[300];
+    std::snprintf(line, sizeof line, "SIM %.0fs: kills %d, enemy self-falls %d, climbs %d (failed %d), stuck-seconds %d, player deaths %d, max depth %d, level %d, spells known %d%d%d%d, casts fire %d frost %d chain %d root %d\n", seconds, kills, statFalls, statClimbs, statClimbFails, statStuck, deaths, maxDepth, pl.level,
+                  pl.spellRank[0], pl.spellRank[1], pl.spellRank[2], pl.spellRank[3], statCasts[0], statCasts[1], statCasts[2], statCasts[3]);
     std::fputs(line, stdout);
     if (FILE* f = std::fopen("sim_result.txt", "w")) { std::fputs(line, f); std::fclose(f); }
 }

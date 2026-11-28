@@ -6,12 +6,13 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <functional>
 
 namespace {
 
 constexpr float ZF = 1.0f;     // front edge of the walkable strip
 constexpr float ZB = -4.0f;    // back edge of the walkable strip
-constexpr int   SHADOW_RES = 2048;
+constexpr int   SHADOW_RES = 4096;
 
 // ------------------------------------------------------------------ shaders (embedded, GLSL 330)
 
@@ -40,7 +41,7 @@ uniform sampler2D texture0; uniform vec4 colDiffuse;
 uniform vec3 sunDir; uniform vec3 sunColor; uniform vec3 skyAmb; uniform vec3 groundAmb;
 uniform vec3 viewPos; uniform vec3 fogColor; uniform float fogNear; uniform float fogFar;
 uniform mat4 lightVP; uniform sampler2D shadowMap; uniform float shadowTexel;
-uniform int numLights; uniform vec4 lightPos[8]; uniform vec4 lightCol[8];
+uniform int numLights; uniform vec4 lightPos[16]; uniform vec4 lightCol[16];
 uniform float emissive;
 out vec4 finalColor;
 float Shadow(vec3 n) {
@@ -49,12 +50,13 @@ float Shadow(vec3 n) {
     if (lp.x < 0.0 || lp.x > 1.0 || lp.y < 0.0 || lp.y > 1.0 || lp.z > 1.0) return 1.0;
     float bias = 0.0004 + 0.0012 * (1.0 - max(dot(n, -sunDir), 0.0));
     float s = 0.0;
-    for (int x = -1; x <= 1; x++)
-        for (int y = -1; y <= 1; y++)
+    for (int x = -2; x <= 2; x++)
+        for (int y = -2; y <= 2; y++)
             s += (lp.z - bias > texture(shadowMap, lp.xy + vec2(x, y) * shadowTexel).r) ? 0.0 : 1.0;
-    return s / 9.0;
+    return s / 25.0;
 }
 void main() {
+    if (texture(texture0, fragTexCoord).a < 0.35) discard;            // alpha cutout (hair cards); procedural meshes use an opaque white texture
     vec3 base = fragColor.rgb * colDiffuse.rgb * texture(texture0, fragTexCoord).rgb;
     float dist = length(viewPos - fragPos);
     float fog = clamp((dist - fogNear) / (fogFar - fogNear), 0.0, 1.0);
@@ -101,7 +103,12 @@ in vec2 fragTexCoord;
 uniform sampler2D texture0; uniform sampler2D depthTex;
 uniform vec2 texel; uniform float focus; uniform float nearP; uniform float farP; uniform float blurPx;
 uniform vec2 sunUV; uniform vec3 rayCol; uniform float rayStrength;
+uniform int hazeN; uniform vec4 haze[6]; uniform float ptime;
+uniform float frostAmt;
+uniform mat4 VP; uniform mat4 invVP; uniform vec3 camPos; uniform vec3 sunL; uniform vec3 skyC; uniform int rtOn;
 out vec4 finalColor;
+vec3 WPos(vec2 t) { vec4 w = invVP * vec4(t * 2.0 - 1.0, texture(depthTex, t).r * 2.0 - 1.0, 1.0); return w.xyz / w.w; }
+vec3 Proj(vec3 p) { vec4 c = VP * vec4(p, 1.0); return vec3(c.xy / c.w * 0.5 + 0.5, c.z / c.w * 0.5 + 0.5); }
 float Lin(float d) { float z = d * 2.0 - 1.0; return 2.0 * nearP * farP / (farP + nearP - z * (farP - nearP)); }
 float CoC(float z) { return max(smoothstep(focus + 3.0, focus + 40.0, z) * 0.85, smoothstep(focus - 2.0, focus - 6.5, z)); }
 vec3 Bright(vec2 uv) {
@@ -110,13 +117,24 @@ vec3 Bright(vec2 uv) {
 }
 void main() {
     vec2 uv = fragTexCoord;
+    // heat haze: shimmering refraction around fire (explosions, firebolts, burning wolves)
+    vec2 asp = vec2(texel.y / texel.x, 1.0), duv = vec2(0.0);
+    for (int i = 0; i < 6; i++) {
+        if (i >= hazeN) break;
+        float r = length((uv - haze[i].xy) * asp) / haze[i].z;
+        if (r < 1.0) {
+            float k = (1.0 - r) * (1.0 - r) * haze[i].w;
+            duv += vec2(sin(uv.y * 150.0 + ptime * 23.0 + float(i) * 1.7), cos(uv.x * 130.0 + ptime * 19.0)) * k * 0.0035;
+        }
+    }
+    uv += duv;
     float z = Lin(texture(depthTex, uv).r);
     float coc = CoC(z);
     // depth of field: tilt-shift diorama look, foreground blur may spill over sharp background
     vec3 c = texture(texture0, uv).rgb, acc = c;
     float tw = 1.0;
-    for (int i = 0; i < 28; i++) {
-        float a = float(i) * 2.39996, r = sqrt((float(i) + 0.5) / 28.0);
+    for (int i = 0; i < 48; i++) {
+        float a = float(i) * 2.39996, r = sqrt((float(i) + 0.5) / 48.0);
         vec2 suv = uv + vec2(cos(a), sin(a)) * r * blurPx * texel;
         float sz = Lin(texture(depthTex, suv).r), sc = CoC(sz);
         float reach = sz < z ? sc : min(sc, coc);
@@ -124,12 +142,57 @@ void main() {
         acc += texture(texture0, suv).rgb * w; tw += w;
     }
     c = acc / tw;
+    // ---- screen-space "ray traced" lighting: ambient occlusion, contact shadows, stream reflections
+    float d0 = texture(depthTex, uv).r;
+    if (rtOn == 1 && d0 < 0.99999) {
+        vec3 P = WPos(uv);
+        vec3 N = normalize(cross(dFdx(P), dFdy(P)));
+        if (dot(N, camPos - P) < 0.0) N = -N;
+        float rnd = fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453) * 6.2832;
+        vec3 T = normalize(cross(N, abs(N.y) < 0.9 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0))), B = cross(N, T);
+        float occ = 0.0;
+        for (int i = 0; i < 12; i++) {                       // hemisphere samples around the surface point
+            float a = float(i) * 2.39996 + rnd, rr = 0.25 + 0.75 * fract(float(i) * 0.618);
+            vec3 sdir = T * cos(a) * rr + B * sin(a) * rr + N * (0.2 + 0.8 * fract(float(i) * 0.37));
+            vec3 q = Proj(P + sdir * 0.42 * (0.35 + 0.65 * float(i + 1) / 12.0));
+            if (q.x < 0.0 || q.x > 1.0 || q.y < 0.0 || q.y > 1.0) continue;
+            float sd = Lin(texture(depthTex, q.xy).r), qd = Lin(q.z);
+            if (sd < qd - 0.02) occ += clamp(0.6 / max(qd - sd, 0.001), 0.0, 1.0);
+        }
+        float ao = 1.0 - clamp(occ / 12.0, 0.0, 1.0) * 0.72;
+        float sh = 1.0;
+        if (dot(N, sunL) > 0.05)                              // contact shadow: march toward the sun
+            for (int i = 1; i <= 12; i++) {
+                vec3 q = Proj(P + N * 0.015 + sunL * (0.035 * float(i) + 0.01 * rnd));
+                if (q.x < 0.0 || q.x > 1.0 || q.y < 0.0 || q.y > 1.0) break;
+                float sd = Lin(texture(depthTex, q.xy).r), qd = Lin(q.z);
+                if (sd < qd - 0.025 && sd > qd - 0.5) { sh = 0.62; break; }
+            }
+        float sharp = clamp(1.0 - coc * 2.5, 0.0, 1.0);    // only where the image is in focus (DOF-blurred pixels mix other depths)
+        c *= mix(1.0, ao * sh, sharp);
+        float alpha = texture(texture0, uv).a;               // the stream is the only surface drawn ~85% opaque
+        if (alpha < 0.95 && alpha > 0.7 && P.z < -10.6 && P.z > -14.4) {
+            vec3 V = normalize(P - camPos), R = reflect(V, vec3(0.0, 1.0, 0.0));
+            vec2 ripple = vec2(sin(ptime * 1.7 + P.x * 7.0 + P.z * 3.0), cos(ptime * 1.3 + P.x * 5.0)) * 0.004;
+            vec3 refl = mix(skyC, skyC * 0.75, clamp(R.y * 2.0, 0.0, 1.0));
+            vec3 Q = P; float st = 0.2;
+            for (int i = 0; i < 36; i++) {                   // screen-space ray march of the mirrored view ray
+                Q += R * st; st *= 1.1;
+                vec3 q = Proj(Q);
+                if (q.x < 0.0 || q.x > 1.0 || q.y < 0.0 || q.y > 1.0) break;
+                float sd = Lin(texture(depthTex, q.xy).r), qd = Lin(q.z);
+                if (sd < qd && qd - sd < 1.0 + st * 2.0) { refl = texture(texture0, clamp(q.xy + ripple, 0.0, 1.0)).rgb; break; }
+            }
+            float fres = 0.3 + 0.55 * pow(1.0 - max(dot(-V, vec3(0.0, 1.0, 0.0)), 0.0), 3.0);
+            c = mix(c, refl * vec3(0.82, 0.9, 0.95), fres);
+        }
+    }
     // bloom
     vec3 bloom = vec3(0.0); float bt = 0.0;
-    for (int i = 0; i < 24; i++) {
+    for (int i = 0; i < 48; i++) {
         float a = float(i) * 2.39996, r = sqrt(float(i) + 0.5);
-        float w = 1.0 / (1.0 + r * 0.6);
-        bloom += Bright(uv + vec2(cos(a), sin(a)) * r * texel * 5.0) * w; bt += w;
+        float w = 1.0 / (1.0 + r * 0.45);
+        bloom += Bright(uv + vec2(cos(a), sin(a)) * r * texel * 4.5) * w; bt += w;
     }
     c += bloom / bt * 1.1;
     // god rays: march toward the sun through the sky mask (depth == far)
@@ -147,6 +210,11 @@ void main() {
     c = mix(vec3(luma), c, 1.15);
     c = (c - 0.5) * 1.07 + 0.5;
     c *= vec3(1.03, 1.0, 0.96);
+    if (frostAmt > 0.0) {                                  // frost creeping in from the screen edges
+        float fd = distance(uv, vec2(0.5));
+        float fn = 0.5 + 0.5 * sin(uv.x * 95.0 + sin(uv.y * 63.0) * 3.0) * cos(uv.y * 87.0 - uv.x * 41.0);
+        c = mix(c, vec3(0.84, 0.93, 1.0), frostAmt * smoothstep(0.36, 0.72, fd + fn * 0.09) * 0.8);
+    }
     c *= 1.0 - smoothstep(0.42, 0.95, distance(uv, vec2(0.5))) * 0.6;
     finalColor = vec4(c, 1.0);
 })";
@@ -635,8 +703,78 @@ void Renderer::Init() {
         glowTex = LoadTextureFromImage(gi);
         UnloadImage(gi);
         SetTextureFilter(glowTex, TEXTURE_FILTER_BILINEAR);
+        // fire puff: soft round falloff broken up by noise (flames, smoke)
+        Image noise = GenImagePerlinNoise(64, 64, 17, 31, 5.0f);
+        Color* np = LoadImageColors(noise);
+        Image fi = GenImageColor(64, 64, BLANK);
+        for (int y = 0; y < 64; ++y)
+            for (int x = 0; x < 64; ++x) {
+                float dx = (x - 31.5f) / 31.5f, dy = (y - 31.5f) / 31.5f, d = std::sqrt(dx * dx + dy * dy);
+                float a = std::clamp((1.0f - d) * 1.5f, 0.0f, 1.0f);
+                a = a * a * (0.45f + 0.75f * np[y * 64 + x].r / 255.0f);
+                ImageDrawPixel(&fi, x, y, { 255, 255, 255, (unsigned char)std::clamp(a * 255.0f, 0.0f, 255.0f) });
+            }
+        UnloadImageColors(np); UnloadImage(noise);
+        fireTex = LoadTextureFromImage(fi);
+        UnloadImage(fi);
+        SetTextureFilter(fireTex, TEXTURE_FILTER_BILINEAR);
+        // single leaf (white, tinted per leaf): pointed oval, midrib, side veins, darker rim, stem
+        Image li = GenImageColor(64, 64, BLANK);
+        for (int y = 0; y < 64; ++y)
+            for (int x = 0; x < 64; ++x) {
+                float u = (x - 32) / 29.0f, v = (y - 32) / 29.0f;
+                float wdt = 0.48f * std::pow(std::max(0.0f, 1 - u * u), 0.75f) * (1 + 0.08f * std::sin(u * 14));
+                if (u < -0.82f && u > -1.05f && std::fabs(v) < 0.045f) { ImageDrawPixel(&li, x, y, { 150, 130, 100, 255 }); continue; }
+                if (std::fabs(v) >= wdt || u < -0.9f) continue;
+                float sh = 0.82f + 0.18f * (1 - std::fabs(v) / wdt);
+                if (std::fabs(v) < 0.03f) sh *= 0.72f;
+                else if (std::fabs(std::fmod(u * 3.5f + std::fabs(v) * 2.6f + 10, 1.0f) - 0.5f) < 0.05f) sh *= 0.84f;
+                if (std::fabs(v) > wdt - 0.05f) sh *= 0.8f;
+                unsigned char cv = (unsigned char)(255 * sh);
+                ImageDrawPixel(&li, x, y, { cv, cv, cv, 255 });
+            }
+        {                                                     // ice crystal: 6-sided prism with a pointed tip
+            MB cm;
+            const int n = 6;
+            for (int i = 0; i < n; ++i) {
+                float a0 = 6.2832f * i / n, a1 = 6.2832f * (i + 1) / n;
+                Vector3 b0 = { std::cos(a0), 0, std::sin(a0) }, b1 = { std::cos(a1), 0, std::sin(a1) };
+                Vector3 m0 = { b0.x * 0.82f, 0.72f, b0.z * 0.82f }, m1 = { b1.x * 0.82f, 0.72f, b1.z * 0.82f };
+                cm.Quad(b0, b1, m1, m0, i % 2 ? Color{ 235, 245, 255, 255 } : Color{ 205, 225, 245, 255 });
+                cm.Tri(m0, m1, { 0, 1, 0 }, i % 2 ? Color{ 255, 255, 255, 255 } : Color{ 220, 235, 250, 255 });
+            }
+            crystalM = LoadModelFromMesh(cm.Build());
+        }
+        {                                                     // rune circle: rings, a hexagram and glyph strokes
+            Image ri = GenImageColor(256, 256, BLANK);
+            Color wc = { 255, 255, 255, 255 };
+            for (int t = 0; t < 4; ++t) { ImageDrawCircleLines(&ri, 128, 128, 123 - t, wc); ImageDrawCircleLines(&ri, 128, 128, 113 - t, wc); ImageDrawCircleLines(&ri, 128, 128, 73 - t, wc); }
+            for (int k = 0; k < 6; ++k) {
+                float a0 = 6.2832f * k / 6, a1 = 6.2832f * (k + 2) / 6;
+                for (int t = -2; t <= 2; ++t)
+                    ImageDrawLine(&ri, 128 + (int)(std::cos(a0) * 111) + t, 128 + (int)(std::sin(a0) * 111), 128 + (int)(std::cos(a1) * 111) + t, 128 + (int)(std::sin(a1) * 111), wc);
+            }
+            for (int k = 0; k < 28; ++k) {                    // glyphs in the outer band
+                float a = 6.2832f * k / 28;
+                for (int q = 0; q < 3; ++q) {
+                    float r0 = 98 + 10 * H(k, q, 1), r1 = 98 + 10 * H(k, q, 2), da = 0.06f * (H(k, q, 3) - 0.5f);
+                    for (int t = 0; t < 2; ++t)
+                        ImageDrawLine(&ri, 128 + (int)(std::cos(a) * r0) + t, 128 + (int)(std::sin(a) * r0), 128 + (int)(std::cos(a + da) * r1) + t, 128 + (int)(std::sin(a + da) * r1), wc);
+                }
+            }
+            runeTex = LoadTextureFromImage(ri);
+            UnloadImage(ri);
+            GenTextureMipmaps(&runeTex);
+            SetTextureFilter(runeTex, TEXTURE_FILTER_TRILINEAR);
+        }
+        leafOneTex = LoadTextureFromImage(li);
+        UnloadImage(li);
+        GenTextureMipmaps(&leafOneTex);
+        SetTextureFilter(leafOneTex, TEXTURE_FILTER_TRILINEAR);
     }
     BuildWolfModel();
+    LoadHero();
+    LoadCreatures();
     {
         Image la = GenLeafAtlas();
         leafTex = LoadTextureFromImage(la);
@@ -671,6 +809,8 @@ void Renderer::FreeLevel() {
     for (auto& m : groundChunks) { m.materials[0].maps[MATERIAL_MAP_DIFFUSE].texture = Texture2D{}; UnloadModel(m); }
     chunks.clear(); waterChunks.clear(); fgChunks.clear(); barkChunks.clear(); leafChunks.clear(); groundChunks.clear();
     mushrooms.clear(); pits.clear(); platformGlows.clear();
+    for (auto& m : crumbleModels) if (m.meshCount) { m.materials[0].maps[MATERIAL_MAP_DIFFUSE].texture = Texture2D{}; UnloadModel(m); }
+    crumbleModels.clear(); crumbleCenter.clear();
     chunkX0.clear();
     if (built) UnloadModel(far);
     built = false;
@@ -680,9 +820,11 @@ void Renderer::Unload() {
     FreeLevel();
     UnloadSprites();
     for (auto& m : pm) UnloadModel(m);
-    UnloadTexture(glowTex);
+    UnloadTexture(glowTex); UnloadTexture(fireTex); UnloadTexture(leafOneTex); UnloadTexture(runeTex); UnloadModel(crystalM);
     for (auto& m : wm) UnloadModel(m);
     UnloadModel(capeModel);
+    for (auto& m : heroM) UnloadModel(m);
+    for (Rig* r : { &wolfRig, &hawkRig }) if (r->ok) { UnloadModel(r->m); r->ok = false; }
     UnloadTexture(leafTex); UnloadTexture(barkTex); UnloadTexture(groundTex); UnloadShader(groundSh);
     UnloadShader(foliageSh); UnloadShader(foliageDepth);
     UnloadModel(cube); UnloadModel(sphere); UnloadModel(ring);
@@ -698,7 +840,13 @@ Vector3 Renderer::W(float px, float py, float z) const {
 
 // ================================================================== level geometry
 
-namespace { void BuildPlatformRun(MB& mb, TreeMB& tm, const Palette& pal, int xa, int xb, float top, float groundA, float groundB, float rowBottom, int seed, std::vector<Vector3>& glowsOut); }
+namespace { void BuildPlatformRun(MB& mb, TreeMB& tm, const Palette& pal, int xa, int xb, float top, float groundA, float groundB, float rowBottom, int seed, std::vector<Vector3>& glowsOut,
+                              const std::function<float(float, float)>& groundUnder);
+            void BuildClimbTree(MB& mb, TreeMB& tm, const Palette& pal, const world::Level& L, const world::ClimbTree& t, std::vector<MB>& crumbOut);
+            void BuildMushroom(MB& mb, Vector3 p, float s, int kind, int seed);
+            void BuildRock(MB& mb, TreeMB& tm, const Palette& pal, Vector3 p, float s, int seed); }
+
+static float xs_seed(int x, int side) { return x * 1.37f + side * 4.1f; }
 
 void Renderer::Build(const Game& g) {
     FreeLevel();
@@ -722,6 +870,26 @@ void Renderer::Build(const Game& g) {
 
     auto D = [&](float x, float y) { return ZF + (FBM(x * 0.85f, y * 0.85f, 11) - 0.5f) * 0.55f + 0.08f; };
     auto Top = [&](int x) { return (x >= 0 && x < L.w && L.surf[x] >= 0) ? (float)(h - L.surf[x]) : -10.0f; };
+    // ground under a vertical prop of radius r at x: the lowest surface it covers, or the ravine floor over a pit
+    // (trunks always reach the ground: no floating trees)
+    std::function<float(float, float)> GroundUnder = [&](float x, float r) {
+        float gmin = 1e9f;
+        for (int c = (int)std::floor(x - r); c <= (int)std::floor(x + r); ++c) gmin = std::min(gmin, Top(c));
+        return gmin < -5 ? -9.6f : gmin;
+    };
+    // natural edges: where a column drops to a lower neighbour, the edge outline wanders (mostly eroded back, sometimes
+    // overhanging) and pit walls lean inward as they go down, so pits read as rocky ravines instead of boxes
+    auto EdgeE = [&](float xs, float z) { return (FBM(z * 0.85f + xs * 3.7f, xs * 1.9f + 5, 29) - 0.6f) * 0.85f; };
+    auto EdgeShift = [&](int x, int side, float y, float z) -> float {   // signed x offset of the wall/edge at (y, z)
+        int nx = side ? x + 1 : x - 1;
+        if (nx < 0 || nx >= L.w) return 0.0f;
+        float top = Top(x), lo = Top(nx);
+        if (lo >= top) return 0.0f;
+        bool pit = lo < -5;
+        float fade = pit ? 1.0f : std::clamp((y - lo) * 2.0f, 0.0f, 1.0f);
+        float inward = pit ? std::min(0.55f, (top - y) * 0.09f) + 0.25f * (FBM(y * 0.7f, z * 0.5f + xs_seed(x, side), 27) - 0.5f) * std::min(1.0f, (top - y)) : 0.0f;
+        return (side ? 1.0f : -1.0f) * (EdgeE(side ? x + 1.0f : (float)x, z) * fade + inward);
+    };
 
     const int nChunks = (L.w + world::CHUNK_W - 1) / world::CHUNK_W;
     for (int ci = 0; ci < nChunks; ++ci) {
@@ -755,6 +923,8 @@ void Renderer::Build(const Game& g) {
                         Vector3 P4[4], N4[4]; Vector2 M4[4]; Color C4[4];
                         for (int q = 0; q < 4; ++q) {
                             P4[q] = { qx[q], qy[q], D(qx[q], qy[q]) };
+                            if (i == 2 && q % 3 != 0) P4[q].x += EdgeShift(x, 1, qy[q], P4[q].z);      // right edge vertices (qx == xb)
+                            if (i == 0 && q % 3 == 0) P4[q].x += EdgeShift(x, 0, qy[q], P4[q].z);      // left edge vertices (qx == xa)
                             N4[q] = FrontN(qx[q], qy[q]);
                             M4[q] = { 0, RockM(qx[q], qy[q]) };
                             C4[q] = CliffTint(qx[q], qy[q]);
@@ -763,30 +933,65 @@ void Renderer::Build(const Game& g) {
                     }
                 }
                 // ---- side walls where the neighbour is lower (steps and pit edges)
-                const float zs[5] = { ZB, -2.8f, -1.6f, -0.4f, 0 };
+                const float zs[5] = { ZB, -3.0f, -2.0f, -1.0f, 0.0f };   // same z stations as the top surface, so the eroded edge lines up
                 for (int side = 0; side < 2; ++side) {
                     int nx = side ? x + 1 : x - 1;
                     if (nx < 0 || nx >= L.w) continue;
                     float lo = Top(nx);
                     if (lo >= top) continue;
                     float xs = side ? x1 : x0, dir = side ? 1.0f : -1.0f;
-                    int rows = (int)std::ceil((top - lo) * 3);
+                    const bool pitWall = lo < -5;
+                    int rows = (int)std::ceil((top - lo) * (pitWall ? 2.5f : 3.0f));
                     auto P = [&](float y, int k) {
-                        if (k == 4) return Vector3{ xs, y, D(xs, y) };
-                        float off = (FBM(y * 1.2f, zs[k] * 1.2f, 23) - 0.5f) * 0.35f * std::min(1.0f, (top - y) * 3);
-                        return Vector3{ xs + dir * off, y, zs[k] };
+                        if (k == 5) { float z = D(xs, y); return Vector3{ xs + EdgeShift(x, side, y, z), y, z }; }
+                        float off = (FBM(y * 1.2f, zs[k] * 1.2f + xs, 23) - 0.5f) * (pitWall ? 0.5f : 0.55f) * std::min(1.0f, (top - y) * 3);
+                        if (!pitWall) {                               // steps slump into a rough slope instead of a sheer box wall
+                            float d = top - y, hh = top - lo;
+                            off += (0.12f + 0.22f * FBM(zs[k] * 0.6f + xs * 2.3f, 1.7f, 71)) * d * std::min(1.0f, d / std::max(0.01f, hh) * 1.3f);
+                        }
+                        return Vector3{ xs + EdgeShift(x, side, y, zs[k]) + dir * off, y, zs[k] };
                     };
                     for (int j = 0; j < rows; ++j) {
                         float ya = lo + (top - lo) * j / rows, yb = lo + (top - lo) * (j + 1) / rows;
-                        for (int k = 0; k < 4; ++k) {
+                        for (int k = 0; k < 5; ++k) {
                             Vector3 P4[4];
                             if (side) { P4[0] = P(ya, k + 1); P4[1] = P(ya, k); P4[2] = P(yb, k); P4[3] = P(yb, k + 1); }
                             else { P4[0] = P(ya, k); P4[1] = P(ya, k + 1); P4[2] = P(yb, k + 1); P4[3] = P(yb, k); }
                             Vector3 nn = Vector3Normalize(Vector3CrossProduct(Vector3Subtract(P4[1], P4[0]), Vector3Subtract(P4[2], P4[0])));
                             Vector3 N4[4] = { nn, nn, nn, nn };
                             Vector2 M4[4]; Color C4[4];
-                            for (int q = 0; q < 4; ++q) { M4[q] = { 0, RockM(P4[q].z * 0.7f + xs, P4[q].y) }; C4[q] = Shade(CliffTint(P4[q].z + xs, P4[q].y), 0.92f); }
+                            for (int q = 0; q < 4; ++q) {
+                                float dark = pitWall ? std::clamp(1.0f - (top - P4[q].y) * 0.075f, 0.28f, 1.0f) : 1.0f;   // light dies off down the ravine
+                                M4[q] = { 0, pitWall ? std::min(1.0f, 0.5f + RockM(P4[q].z * 0.7f + xs, P4[q].y)) : RockM(P4[q].z * 0.7f + xs, P4[q].y) };
+                                C4[q] = Shade(CliffTint(P4[q].z + xs, P4[q].y), 0.92f * dark);
+                            }
                             GQuad(gm, P4, N4, M4, C4);
+                        }
+                    }
+                    if (!pitWall) {                                      // steps: grass curling over the lip, a few stones at the foot
+                        for (int i = 0; i < 3; ++i) {
+                            float z = ZB + 0.2f + (ZF - ZB - 0.4f) * H(x * 2 + side, i, 180);
+                            GrassTuft(tm.leaf, { xs + EdgeShift(x, side, top, z) - dir * 0.06f, top - 0.03f, z }, 0.22f + 0.2f * H(x, i, 181), 0.45f, 7, Shade(pal.grass[1], 1.15f), dir * 0.5f);
+                            if (H(x * 2 + side, i, 182) < 0.4f) {
+                                float zr = ZB + 0.3f + (ZF - ZB - 0.6f) * H(x * 2 + side, i, 183);
+                                mb.Blob({ xs + dir * (0.25f + 0.25f * (top - lo)), lo + 0.06f, zr }, { 0.14f + 0.16f * H(x, i, 184), 0.1f + 0.08f * H(x, i, 185), 0.16f }, Shade(Mix(pal.rock, pal.rockDark, 0.4f), 0.9f), 255, x * 41 + i, 3, 6);
+                            }
+                        }
+                    }
+                    if (pitWall) {                                       // roots and creepers hanging into the ravine, rocks jutting out
+                        for (int i = 0; i < 5; ++i) {
+                            float z = ZB + 0.3f + (ZF - ZB - 0.6f) * H(x * 2 + side, i, 140);
+                            if (H(x * 2 + side, i, 141) < 0.6f)
+                                Blade2(mb, { xs + EdgeShift(x, side, top, z) - dir * 0.02f, top - 0.04f, z }, -(0.5f + 1.6f * H(x * 2 + side, i, 142)), dir * 0.08f, 0.03f + 0.03f * H(x, i, 143),
+                                       Shade(pal.trunk, 0.75f), i % 2 ? Shade(pal.grass[2], 0.7f) : Shade(pal.trunk, 0.5f));
+                            float ry = top - 1.0f - 4.0f * H(x * 2 + side, i, 144);
+                            if (H(x * 2 + side, i, 145) < 0.45f)
+                                mb.Blob({ xs + EdgeShift(x, side, ry, z) + dir * 0.1f, ry, z }, { 0.22f + 0.25f * H(x, i, 146), 0.18f + 0.15f * H(x, i, 147), 0.3f },
+                                        Shade(Mix(pal.rock, pal.rockDark, 0.5f), std::clamp(1.0f - (top - ry) * 0.075f, 0.3f, 1.0f)), 255, x * 31 + i, 3, 6);
+                        }
+                        for (int i = 0; i < 3; ++i) {                     // grass leaning over the lip
+                            float z = ZB + 0.2f + (ZF - ZB - 0.4f) * H(x * 2 + side, i, 148);
+                            GrassTuft(tm.leaf, { xs + EdgeShift(x, side, top, z) - dir * 0.08f, top - 0.03f, z }, 0.25f + 0.2f * H(x, i, 149), 0.45f, 7, Shade(pal.grass[1], 1.2f), dir * 0.6f);
                         }
                     }
                 }
@@ -810,6 +1015,10 @@ void Renderer::Build(const Game& g) {
                         float za = tz[k], zb = tz[k + 1];
                         float zbA = k == 4 ? D(xa, top) : zb, zbB = k == 4 ? D(xb, top) : zb;
                         Vector3 P4[4] = { { xa, top, zbA }, { xb, top, zbB }, { xb, top, za }, { xa, top, za } };
+                        for (int q = 0; q < 4; ++q) {
+                            if (i == 2 && (q == 1 || q == 2)) P4[q].x += EdgeShift(x, 1, top, P4[q].z);
+                            if (i == 0 && (q == 0 || q == 3)) P4[q].x += EdgeShift(x, 0, top, P4[q].z);
+                        }
                         Vector3 N4[4] = { { 0, 1, 0 }, { 0, 1, 0 }, { 0, 1, 0 }, { 0, 1, 0 } };
                         Vector2 M4[4]; Color C4[4];
                         for (int q = 0; q < 4; ++q) { M4[q] = { SoilM(P4[q].x, P4[q].z), 0 }; C4[q] = TopTint(P4[q].x, P4[q].z); }
@@ -835,7 +1044,7 @@ void Renderer::Build(const Game& g) {
                     GrassTuft(tm.leaf, { ex, top - 0.06f, D(ex, top) + 0.02f }, 0.2f + 0.12f * H(x, i, 77), 0.4f, 7, Shade(TopTint(ex, 1), 1.3f), 0.1f * H(x, i, 78));
                 }
                 // ---- grass tufts (alpha-tested cards), sparse and short on the path
-                for (int i = 0; i < 11; ++i) {
+                for (int i = 0; i < 18; ++i) {
                     float bx = x0 + H(x, i, 6), bz = ZB + 0.15f + (ZF - ZB - 0.3f) * H(x, i, 7);
                     float soil = SoilM(bx, bz);
                     if (soil > 0.7f && H(x, i, 10) < 0.8f) continue;
@@ -847,18 +1056,19 @@ void Renderer::Build(const Game& g) {
                     GrassTuft(tm.leaf, { bx, top, bz }, hh, hh * 1.4f, cell, Shade(TopTint(bx, bz), 1.4f), H(x, i, 9) * 3.14f);
                 }
                 if (H(x, 80) < 0.13f) Fern(mb, { x0 + 0.5f, top, -3.4f + 2.4f * H(x, 81) }, 0.6f + 0.5f * H(x, 82), pal.leaf[x % 3], x * 13);
-                if (H(x, 83) < 0.07f) {
-                    Vector3 rp = { x0 + 0.5f, top + 0.08f, -2.8f + 2.0f * H(x, 84) };
-                    mb.Blob(rp, { 0.32f, 0.22f, 0.28f }, Mix(pal.rock, pal.rockDark, H(x, 85)), 255, x * 7, 4, 7);
-                    mb.Blob({ rp.x, rp.y + 0.12f, rp.z }, { 0.26f, 0.08f, 0.22f }, Shade(pal.grass[2], 0.8f), 255, x * 7 + 1, 3, 6);
+                if (H(x, 83) < 0.07f) BuildRock(mb, tm, pal, { x0 + 0.5f, top, -2.9f + 1.8f * H(x, 84) }, 0.35f + 0.5f * H(x, 85), x * 7);
+                if (H(x, 86) < 0.11f) {                                 // mushrooms: fly agarics, boletes, slender clusters, chanterelles, glowing caps
+                    float roll = H(x, 87);
+                    Vector3 mp = { x0 + 0.2f + 0.6f * H(x, 91), top, -3.3f + 3.6f * H(x, 92) };
+                    bool glow = (L.depth >= 3 && roll < 0.5f) || roll < 0.18f;
+                    if (glow)
+                        for (int i = 0; i < 2 + (int)(H(x, 88) * 4); ++i)
+                            mushrooms.push_back({ { mp.x + (H(x, i, 93) - 0.5f) * 0.5f, top, mp.z + (H(x, i, 94) - 0.5f) * 0.4f }, 0.1f + 0.14f * H(x, i, 95),
+                                                  H(x, 96) < 0.6f ? Color{ 90, 220, 230, 255 } : Color{ 170, 110, 255, 255 }, true });
+                    else BuildMushroom(mb, mp, 0.45f + 0.5f * H(x, 89), roll < 0.4f ? 0 : roll < 0.58f ? 1 : roll < 0.8f ? 2 : 3, x * 19);
                 }
-                if (H(x, 86) < 0.08f)                                   // mushroom cluster
-                    for (int i = 0; i < 1 + (int)(H(x, 87) * 3); ++i) {
-                        float s = 0.12f + 0.12f * H(x, i, 88);
-                        bool glow = L.depth >= 3 || H(x, i, 89) < 0.3f;
-                        Color cap = glow ? Color{ 90, 220, 230, 255 } : (H(x, i, 90) < 0.5f ? Color{ 196, 52, 44, 255 } : Color{ 168, 120, 80, 255 });
-                        mushrooms.push_back({ { x0 + 0.2f + 0.6f * H(x, i, 91), top, -3.3f + 3.6f * H(x, i, 92) }, s, cap, glow });
-                    }
+                if (H(x, 97) < 0.022f)                                  // giant colourful toadstools further back
+                    BuildMushroom(mb, { x0 + 0.5f, top, -3.4f + 0.8f * H(x, 98) }, 0.8f + 0.6f * H(x, 99), 4, x * 23);
                 if (H(x, 93) < 0.025f && Top(x + 1) == top && Top(x + 2) == top) {   // fallen mossy log
                     Matrix m = MatrixMultiply(MatrixMultiply(MatrixRotateZ(-PI / 2), MatrixRotateY(0.25f * (H(x, 94) - 0.5f))), MatrixTranslate(x0 + 0.2f, top + 0.2f, -2.7f));
                     PrismM(mb, m, 0.2f, 0.18f, 2.2f, 8, pal.trunk);
@@ -868,9 +1078,33 @@ void Renderer::Build(const Game& g) {
                     mb.Cone({ x0 + 0.5f, top + 0.35f, -3.0f }, 0.25f, 0.015f, 9, Color{ 196, 160, 112, 255 }, 255, x);
                 }
                 // underground continuation below the level
-                mb.Quad({ x0, -10, ZF }, { x1, -10, ZF }, { x1, 0.02f, ZF }, { x0, 0.02f, ZF }, Shade(pal.rockDark, 0.7f));
+                mb.Quad({ x0 + EdgeShift(x, 0, -10, ZF), -10, ZF }, { x1 + EdgeShift(x, 1, -10, ZF), -10, ZF }, { x1 + EdgeShift(x, 1, 0.02f, ZF), 0.02f, ZF },
+                        { x0 + EdgeShift(x, 0, 0.02f, ZF), 0.02f, ZF }, Shade(pal.rockDark, 0.7f));
             } else {
-                mb.Quad({ x0, -9, ZF }, { x1, -9, ZF }, { x1, -9, ZB }, { x0, -9, ZB }, Shade(pal.rockDark, 0.5f));
+                mb.Quad({ x0, -9.6f, ZF }, { x1, -9.6f, ZF }, { x1, -9.6f, ZB }, { x0, -9.6f, ZB }, Shade(pal.rockDark, 0.22f));
+                for (int i = 0; i < 2; ++i)                               // rubble on the ravine floor
+                    mb.Blob({ x0 + H(x, i, 150), -9.5f, ZB + 0.5f + 4.0f * H(x, i, 151) }, { 0.5f, 0.35f, 0.5f }, Shade(pal.rockDark, 0.3f), 255, x * 13 + i, 3, 6);
+                {                                                         // rocky back wall of the ravine (instead of a flat plane)
+                    const float yTop = std::max(Top(x - 1), Top(x + 1)) + 0.2f;
+                    auto BZ = [&](float xx, float yy) { return ZB + 0.25f + 0.75f * FBM(xx * 0.9f, yy * 0.9f, 33); };
+                    const int rowsB = (int)std::ceil((yTop + 10) * 2);
+                    for (int j = 0; j < rowsB; ++j) {
+                        float ya = -10 + (yTop + 10) * j / rowsB, yb = -10 + (yTop + 10) * (j + 1) / rowsB;
+                        for (int i = 0; i < 3; ++i) {
+                            float xa = x0 + i / 3.0f, xb = x0 + (i + 1) / 3.0f;
+                            const float qx[4] = { xa, xb, xb, xa }, qy[4] = { ya, ya, yb, yb };
+                            Vector3 P4[4], N4[4]; Vector2 M4[4]; Color C4[4];
+                            for (int q = 0; q < 4; ++q) {
+                                P4[q] = { qx[q], qy[q], BZ(qx[q], qy[q]) };
+                                const float e = 0.05f;
+                                N4[q] = Vector3Normalize({ -(BZ(qx[q] + e, qy[q]) - BZ(qx[q] - e, qy[q])) / (2 * e), -(BZ(qx[q], qy[q] + e) - BZ(qx[q], qy[q] - e)) / (2 * e), 1 });
+                                M4[q] = { 0, 0.85f };
+                                C4[q] = Shade(Color{ 160, 156, 150, 255 }, std::clamp(1.0f - (yTop - qy[q]) * 0.075f, 0.25f, 1.0f));
+                            }
+                            GQuad(gm, P4, N4, M4, C4);
+                        }
+                    }
+                }
                 if (!pits.empty() && pits.back().x1 == x0) pits.back().x1 = x1;
                 else pits.push_back({ x0, x1, std::max(Top(x - 1), Top(x + 1)) });
             }
@@ -878,12 +1112,73 @@ void Renderer::Build(const Game& g) {
             // ---- background terrace with a stream running through it
             const float bh = backH[x], nb = x + 1 < L.w ? backH[x + 1] : bh;
             {
-                Vector3 P4[4] = { { x0, -10, ZB }, { x1, -10, ZB }, { x1, nb, ZB }, { x0, bh, ZB } };
-                Vector3 N4[4] = { { 0, 0, 1 }, { 0, 0, 1 }, { 0, 0, 1 }, { 0, 0, 1 } };
-                Vector2 M4[4] = { { 0, 0.6f }, { 0, 0.6f }, { 0, 0.2f }, { 0, 0.2f } };
-                Color c = { 140, 140, 140, 255 };
-                Color C4[4] = { c, c, c, c };
-                GQuad(gm, P4, N4, M4, C4);
+                // below the walkable floor the terrace face is hidden: a plain quad. Where the terrace rises above a dip
+                // it becomes an eroded earthen bank that slumps forward onto the floor, instead of a flat box wall.
+                const bool bank = L.surf[x] >= 0 && std::max(bh, nb) > top + 0.05f;
+                const float base = bank ? top - 0.05f : -10.0f;
+                const float hA = bank ? std::max(bh, top) : bh, hB = bank ? std::max(nb, top) : nb;
+                {
+                    Vector3 P4[4] = { { x0, -10, ZB }, { x1, -10, ZB }, { x1, bank ? base : hB, ZB }, { x0, bank ? base : hA, ZB } };
+                    Vector3 N4[4] = { { 0, 0, 1 }, { 0, 0, 1 }, { 0, 0, 1 }, { 0, 0, 1 } };
+                    Vector2 M4[4] = { { 0, 0.6f }, { 0, 0.6f }, { 0, 0.2f }, { 0, 0.2f } };
+                    Color c = { 140, 140, 140, 255 };
+                    Color C4[4] = { c, c, c, c };
+                    GQuad(gm, P4, N4, M4, C4);
+                }
+                if (bank) {
+                    auto BankP = [&](float xq, float t) {
+                        float hq = hA + (hB - hA) * (xq - x0);
+                        float hgt = std::max(0.0f, hq - base);
+                        float y = base + hgt * t;
+                        float slump = 0.45f + 0.35f * FBM(xq * 0.35f, 3.1f, 61);             // how far the foot spreads forward
+                        float bell = std::sin(t * 3.14159f);
+                        float n = ((FBM(xq * 1.3f, y * 1.3f, 63) - 0.5f) * 0.8f + (FBM(xq * 0.55f, 9.0f, 64) - 0.5f) * 1.2f) * std::min(1.0f, hgt) * bell;   // lumps + gullies
+                        float z = ZB + std::pow(1.0f - t, 1.4f) * hgt * slump + n;
+                        if (t > 0.75f) {                              // ragged turf lip: mounds above the terrace edge, never below it
+                            float bump = std::max(0.0f, FBM(xq * 1.7f, 2.0f, 66) - 0.42f) * 0.9f * (t - 0.75f) * 4.0f;
+                            y += bump; z += bump * 0.3f;
+                        }
+                        float dx = (FBM(y * 1.1f + 4, xq * 0.7f, 65) - 0.5f) * 0.25f * std::sin(t * 3.14159f);
+                        return Vector3{ xq + dx, y + (t > 0 && t < 1 ? (FBM(xq * 2.1f, t * 3, 67) - 0.5f) * 0.12f : 0.0f), z };
+                    };
+                    const int rows = std::max(3, (int)std::ceil((std::max(hA, hB) - base) * 3));
+                    for (int i = 0; i < 3; ++i) {
+                        float xa = x0 + i / 3.0f, xb = x0 + (i + 1) / 3.0f;
+                        for (int j = 0; j < rows; ++j) {
+                            float ta = (float)j / rows, tb = (float)(j + 1) / rows;
+                            Vector3 P4[4] = { BankP(xa, ta), BankP(xb, ta), BankP(xb, tb), BankP(xa, tb) };
+                            Vector3 nn = Vector3Normalize(Vector3CrossProduct(Vector3Subtract(P4[1], P4[0]), Vector3Subtract(P4[3], P4[0])));
+                            Vector3 N4[4] = { nn, nn, nn, nn };
+                            Vector2 M4[4]; Color C4[4];
+                            const float tq[4] = { ta, ta, tb, tb };
+                            for (int q = 0; q < 4; ++q) {
+                                float grassy = std::clamp((nn.y - 0.45f) * 2.5f, 0.0f, 1.0f) * 0.8f + (tq[q] > 0.85f ? 0.3f : 0.0f);   // flatter slopes grow grass
+                                float rock = std::clamp((FBM(P4[q].x * 0.9f, P4[q].y * 0.9f, 69) - 0.55f) * 3.0f, 0.0f, 1.0f) * (1 - grassy);
+                                M4[q] = { 0, rock };
+                                float moss = std::clamp((FBM(P4[q].x * 0.8f + P4[q].z, P4[q].y * 0.8f, 41) - 0.58f) * 4.0f, 0.0f, 1.0f);
+                                Color soil = Shade(Mix(Color{ 170, 170, 170, 255 }, Color{ 105, 150, 70, 255 }, moss * 0.8f), 0.8f + 0.25f * VN(P4[q].x * 2, P4[q].y * 2, 43));
+                                C4[q] = Shade(Mix(soil, Color{ 120, 170, 70, 255 }, std::min(1.0f, grassy)), 0.8f + 0.2f * tq[q]);
+                            }
+                            GQuad(gm, P4, N4, M4, C4);
+                        }
+                    }
+                    for (int i = 0; i < 2; ++i) {                     // ferns and shrubs rooted in the bank
+                        float xq = x0 + H(x, i, 186), tq = 0.25f + 0.55f * H(x, i, 187);
+                        Vector3 sp = BankP(xq, tq);
+                        if (H(x, i, 188) < 0.45f) Fern(mb, { sp.x, sp.y - 0.05f, sp.z + 0.05f }, 0.5f + 0.4f * H(x, i, 189), pal.leaf[(x + i) % 3], x * 23 + i);
+                        else if (H(x, i, 188) < 0.7f) BushCards(tm.leaf, pal, { sp.x, sp.y - 0.1f, sp.z }, 0.5f + 0.4f * H(x, i, 190), x * 29 + i);
+                    }
+                    for (int i = 0; i < 6; ++i) {                     // grass over the lip, stones and tufts at the foot
+                        float xq = x0 + H(x, i, 170);
+                        Vector3 lip = BankP(xq, 0.97f);
+                        GrassTuft(tm.leaf, { lip.x, lip.y - 0.02f, lip.z + 0.05f }, 0.25f + 0.2f * H(x, i, 171), 0.45f, 7, Shade(pal.grass[1], 1.15f), 0);
+                        Vector3 foot = BankP(xq, 0.08f);
+                        if (H(x, i, 172) < 0.35f)
+                            mb.Blob({ foot.x, top + 0.05f, foot.z + 0.1f }, { 0.16f + 0.2f * H(x, i, 173), 0.12f + 0.1f * H(x, i, 174), 0.18f }, Shade(Mix(pal.rock, pal.rockDark, 0.4f), 0.9f), 255, x * 37 + i, 3, 6);
+                        else if (H(x, i, 175) < 0.6f)
+                            GrassTuft(tm.leaf, { foot.x, top, foot.z + 0.15f }, 0.3f + 0.2f * H(x, i, 176), 0.5f, 7, pal.grass[i % 3], 0);
+                    }
+                }
             }
             struct Band { float z, dy; };
             const Band bands[7] = { { ZB, 0 }, { -10.4f, 0 }, { -11.2f, -0.8f }, { -13.8f, -0.8f }, { -14.6f, 0 }, { -30, 0 }, { -70, 0 } };
@@ -904,7 +1199,7 @@ void Renderer::Build(const Game& g) {
             }
             Color wcol = { 210, 230, 240, 235 };
             wm.Quad({ x0, bh - 0.35f, -10.9f }, { x1, nb - 0.35f, -10.9f }, { x1, nb - 0.35f, -14.1f }, { x0, bh - 0.35f, -14.1f }, wcol, 235);
-            for (int i = 0; i < 10; ++i) {
+            for (int i = 0; i < 16; ++i) {
                 float bz = H(x, i, 30) < 0.75f ? ZB - 0.2f - 6.0f * H(x, i, 31) : -15.0f - 8.0f * H(x, i, 31);
                 float bx = x0 + H(x, i, 32);
                 float hh = 0.35f + 0.35f * H(x, i, 33);
@@ -928,8 +1223,27 @@ void Renderer::Build(const Game& g) {
                 if (L.At(x, y) != world::Platform || L.At(x - 1, y) == world::Platform) continue;
                 int xe = x;
                 while (L.At(xe + 1, y) == world::Platform) ++xe;
-                BuildPlatformRun(mb, tm, pal, x, xe + 1, (float)(h - y), Top(x), Top(xe), (float)(h - y - 1), x * 131 + y, platformGlows);
+                bool climb = false;
+                for (const auto& t : L.climbs) if (x >= t.cx - 7 && x <= t.cx + 7 && y >= t.topRow && y < t.groundRow) climb = true;
+                if (climb) continue;
+                BuildPlatformRun(mb, tm, pal, x, xe + 1, (float)(h - y), Top(x), Top(xe), (float)(h - y - 1), x * 131 + y, platformGlows, GroundUnder);
             }
+        // ---- climbing trees (giant trunk, zig-zag branches; rotten branches become their own models)
+        for (const auto& t : L.climbs) {
+            if (t.cx < c0 || t.cx >= c1) continue;
+            std::vector<MB> crumb(L.crumbles.size());
+            BuildClimbTree(mb, tm, pal, L, t, crumb);
+            if (crumbleModels.size() < L.crumbles.size()) { crumbleModels.resize(L.crumbles.size(), Model{}); crumbleCenter.resize(L.crumbles.size(), Vector3{}); }
+            for (size_t k = 0; k < L.crumbles.size(); ++k) {
+                if (crumb[k].Empty()) continue;
+                Model cm = LoadModelFromMesh(crumb[k].Build());
+                cm.materials[0].maps[MATERIAL_MAP_DIFFUSE].texture = barkTex;
+                cm.materials[0].shader = lit;
+                crumbleModels[k] = cm;
+                const auto& c = L.crumbles[k];
+                crumbleCenter[k] = { (c.x0 + c.x1 + 1) * 0.5f, (float)(h - c.row) - 0.2f, -0.5f };
+            }
+        }
         // ---- decor on the strip (from the level generator)
         for (const auto& d : L.decor) {
             int col = (int)(d.x / world::TILE);
@@ -938,10 +1252,10 @@ void Renderer::Build(const Game& g) {
             int seed = (int)(d.x * 3 + d.y);
             if (d.kind == 0) Tree(tm, pal, { b.x, b.y, -2.9f - 0.8f * H(seed, 40) }, 3.4f + 1.8f * d.scale, seed);
             else if (d.kind == 1) BushCards(tm.leaf, pal, { b.x, b.y, H(seed, 41) < 0.35f ? 0.72f : -1.8f - 1.2f * H(seed, 42) }, d.scale, seed);
-            else mb.Blob({ b.x, b.y + 0.1f, -1.4f - 1.5f * H(seed, 43) }, { 0.45f * d.scale, 0.3f * d.scale, 0.4f * d.scale }, pal.rock, 255, seed, 4, 7);
+            else BuildRock(mb, tm, pal, { b.x, b.y, -1.6f - 1.5f * H(seed, 43) - (d.scale > 1.5f ? 0.8f : 0.0f) }, d.scale, seed);
         }
         // ---- background forest (kept clear of the stream)
-        for (int i = 0; i < 30; ++i) {
+        for (int i = 0; i < 48; ++i) {
             int seed = ci * 1000 + i;
             float x = c0 + H(seed, 50) * (c1 - c0);
             float z = ZB - 2.5f - 34.0f * std::pow(H(seed, 51), 0.9f);
@@ -949,7 +1263,7 @@ void Renderer::Build(const Game& g) {
             int col = std::clamp((int)x, 0, L.w - 1);
             Tree(tm, pal, { x, backH[col], z }, 3.8f + 3.6f * H(seed, 52) + std::fabs(z) * 0.07f, seed);
         }
-        for (int i = 0; i < 18; ++i) {
+        for (int i = 0; i < 30; ++i) {
             int seed = ci * 1000 + 500 + i;
             float x = c0 + H(seed, 53) * (c1 - c0);
             int col = std::clamp((int)x, 0, L.w - 1);
@@ -994,11 +1308,48 @@ void Renderer::Build(const Game& g) {
         fm.Cone({ x + H(s, 1) * 2, base - 1, -75 - 10 * H(s, 2) }, 2.2f + H(s, 3) * 1.5f, 9 + 8 * H(s, 4), 7, pal.conifer[s % 3], 255, s);
     }
     fm.Quad({ -80, -10, -72 }, { wUnits + 80, -10, -72 }, { wUnits + 80, 7.0f, -72 }, { -80, 7.0f, -72 }, Shade(pal.conifer[2], 0.8f));
-    for (float x = -100; x < wUnits + 100; x += 18) {
-        int s = (int)x + 4242;
-        float mh = 30 + 30 * H(s, 1), mx = x + 8 * H(s, 2), mz = -150 - 40 * H(s, 3);
-        fm.Cone({ mx, -5, mz }, mh * 0.9f, mh, 8, { 104, 112, 136, 255 }, 255, s);
-        fm.Cone({ mx, -5 + mh * 0.72f, mz }, mh * 0.25f, mh * 0.28f + 0.5f, 8, { 236, 240, 248, 255 }, 255, s);
+    {   // mountain range: ridged heightfield with forested foothills, rock faces and snow above the snow line
+        auto Ridge = [&](float x, float z) {
+            float n = 0, amp = 1, f = 0.018f, sum = 0;
+            for (int o = 0; o < 4; ++o) {                   // ridged multifractal: sharp crests, eroded gullies
+                float v = 1.0f - std::fabs(2.0f * VN(x * f, z * f, 91 + o) - 1.0f);
+                n += v * v * amp; sum += amp; amp *= 0.5f; f *= 2.1f;
+            }
+            return n / sum;
+        };
+        auto Hgt = [&](float x, float z) {
+            float band = std::clamp((-z - 120) / 25.0f, 0.0f, 1.0f) * std::clamp((235 + z) / 30.0f, 0.0f, 1.0f);   // rises from the foothills, fades at the back
+            float big = 0.55f + 0.45f * VN(x * 0.007f, 3.0f, 97);
+            return -6 + band * (14 + 62 * big * std::pow(Ridge(x, z), 1.6f));
+        };
+        const float x0 = -120, x1 = wUnits + 120, z0 = -122, z1 = -232, dx = 2.5f, dz = 3.0f;
+        const int nx = (int)((x1 - x0) / dx), nz = (int)((z0 - z1) / dz);
+        float hMax = 0;                                       // snow line relative to this range's real summits
+        for (int j = 0; j <= nz; ++j) for (int i = 0; i <= nx; ++i) hMax = std::max(hMax, Hgt(x0 + i * dx, z0 - j * dz));
+        const float snowBase = -6 + (hMax + 6) * 0.5f;
+        for (int j = 0; j < nz; ++j)
+            for (int i = 0; i < nx; ++i) {
+                float xa = x0 + i * dx, xb = xa + dx, za = z0 - j * dz, zb = za - dz;
+                Vector3 P[4] = { { xa, Hgt(xa, za), za }, { xb, Hgt(xb, za), za }, { xb, Hgt(xb, zb), zb }, { xa, Hgt(xa, zb), zb } };
+                Color C[4];
+                for (int q = 0; q < 4; ++q) {
+                    float y = P[q].y, slope = std::fabs(Hgt(P[q].x + 1, P[q].z) - y) + std::fabs(Hgt(P[q].x, P[q].z - 1) - y);
+                    float snowLine = snowBase + 6 * (VN(P[q].x * 0.05f, P[q].z * 0.05f, 95) - 0.5f);
+                    float snow = std::clamp((y - snowLine) / 4.0f, 0.0f, 1.0f) * std::clamp(1.6f - slope * 0.06f, 0.0f, 1.0f);   // snow caps; the steepest faces stay bare rock
+                    snow = std::max(snow, std::clamp((y - snowLine - (hMax - snowBase) * 0.4f) / 3.0f, 0.0f, 1.0f) * 0.95f);   // summits always white
+                    float forest = std::clamp((snowBase * 0.45f - y) / 8.0f, 0.0f, 1.0f);
+                    Color rock = Mix(Color{ 46, 50, 62, 255 }, Color{ 78, 74, 72, 255 }, VN(P[q].x * 0.2f, P[q].z * 0.2f + y * 0.1f, 96));
+                    rock = Shade(rock, 0.85f + 0.3f * std::clamp(1.0f - slope * 0.15f, 0.0f, 1.0f));
+                    Color base = Mix(rock, Color{ 30, 48, 38, 255 }, forest);
+                    C[q] = Mix(base, Color{ 250, 252, 255, 255 }, snow);
+                }
+                auto TopCol = [&](int a, int b, int c) {      // the highest corner decides: crisp snow caps instead of washed-out grey
+                    int t = P[a].y >= P[b].y && P[a].y >= P[c].y ? a : (P[b].y >= P[c].y ? b : c);
+                    return Mix(C[t], Mix(Mix(C[a], C[b], 0.5f), C[c], 0.33f), 0.35f);
+                };
+                fm.Tri(P[0], P[2], P[1], TopCol(0, 2, 1));
+                fm.Tri(P[0], P[3], P[2], TopCol(0, 3, 2));
+            }
     }
     far = LoadModelFromMesh(fm.Build());
     built = true;
@@ -1008,14 +1359,18 @@ void Renderer::ApplyShader(Shader s) {
     cube.materials[0].shader = s;
     sphere.materials[0].shader = s;
     ring.materials[0].shader = s;
+    if (crystalM.meshCount) crystalM.materials[0].shader = s;
     for (auto& m : pm) if (m.meshCount) m.materials[0].shader = s;
     for (auto& m : wm) if (m.meshCount) m.materials[0].shader = s;
     if (capeModel.meshCount) capeModel.materials[0].shader = s;
+    for (auto& m : heroM) for (int i = 0; i < m.materialCount; ++i) m.materials[i].shader = s;
+    for (Rig* r : { &wolfRig, &hawkRig }) if (r->ok) for (int i = 0; i < r->m.materialCount; ++i) r->m.materials[i].shader = s;
     if (built) far.materials[0].shader = s;
     for (auto& m : chunks) m.materials[0].shader = s;
     for (auto& m : waterChunks) m.materials[0].shader = s;
     for (auto& m : fgChunks) if (m.meshCount) m.materials[0].shader = s;
     for (auto& m : barkChunks) if (m.meshCount) m.materials[0].shader = s;
+    for (auto& m : crumbleModels) if (m.meshCount) m.materials[0].shader = s;
     for (auto& m : groundChunks) m.materials[0].shader = (s.id == depthSh.id) ? depthSh : groundSh;
     for (auto& m : leafChunks) if (m.meshCount) m.materials[0].shader = (s.id == depthSh.id) ? foliageDepth : foliageSh;
 }
@@ -1049,10 +1404,12 @@ void Renderer::DrawPlayer(const Game& g) {
         else DrawSprite(sPlayer, "idle", 0, true, g.time, ft, p.facing, 0);
         return;
     }
-    DrawPlayerHD(g);
+    if (heroOk && useHero) DrawHero(g);
+    else DrawPlayerHD(g);
 }
 
 void Renderer::DrawWolf(const Game& g, const Enemy& e) {
+    if (e.flying) { DrawBird(g, e); return; }
     static const Color body[3] = { { 136, 124, 112, 255 }, { 84, 74, 96, 255 }, { 46, 36, 70, 255 } };
     static const Color belly[3] = { { 196, 186, 170, 255 }, { 130, 116, 136, 255 }, { 86, 60, 120, 255 } };
     static const Color eye[3] = { { 255, 220, 110, 255 }, { 255, 140, 50, 255 }, { 255, 40, 90, 255 } };
@@ -1131,14 +1488,31 @@ void Renderer::SetupFrame(const Game& g) {
         lights.push_back({ Vector3Add(W(g.lvl.exit.x, g.lvl.exit.y), { 0, 1.1f, 0.6f }), 7.5f, { 0.65f, 0.4f, 1.0f }, 1.8f });
         Vector3 pp = W(g.pl.box.x + g.pl.box.w / 2, g.pl.box.y);
         lights.push_back({ Vector3Add(pp, { 0.3f, 0.4f, 1.2f }), 6.0f, { 1.0f, 0.75f, 0.45f }, 0.25f + 0.9f * night });
+        for (const auto& b : g.bolts) {                       // flickering firelight that travels with the bolt
+            float fl = 0.8f + 0.2f * std::sin(g.time * 41 + b.pos.x) + 0.12f * std::sin(g.time * 67);
+            if (lights.size() < 12) lights.push_back({ W(b.pos.x, b.pos.y, 0.5f), 6.5f, { 1.0f, 0.5f, 0.15f }, 3.4f * fl });
+        }
+        for (const auto& e : g.enemies)
+            if (e.burnT > 0 && lights.size() < 12) lights.push_back({ W(e.box.x + e.box.w / 2, e.box.y, 0.5f), 3.5f, { 1.0f, 0.45f, 0.12f }, 1.6f + 0.4f * std::sin(g.time * 30 + e.box.x) });
+        for (size_t i = 0; i < g.lvl.climbs.size() && i < g.cacheOpen.size(); ++i)
+            if (!g.cacheOpen[i] && lights.size() < 14) { Vector2 c{ g.lvl.climbs[i].cache.x, g.lvl.climbs[i].cache.y }; if (std::fabs(c.x / world::TILE - g.cam.x / world::TILE) < 24) lights.push_back({ W(c.x, c.y - 20, 0.6f), 4.0f, { 1.0f, 0.82f, 0.4f }, 1.8f }); }
+        for (const auto& f : g.fx) {
+            if (lights.size() >= 14) break;
+            float k = 1.0f - f.t / f.life;
+            if (f.kind == 4) lights.push_back({ W(f.a.x, f.a.y, 0.6f), 9.0f, { 1.0f, 0.55f, 0.2f }, 6.0f * k * k });
+            else if (f.kind == SP_FROST) lights.push_back({ W(f.a.x, f.a.y - 20, 0.6f), 11.0f, { 0.5f, 0.82f, 1.0f }, 5.5f * k });
+            else if (f.kind == SP_LIGHTNING && !f.pts.empty()) lights.push_back({ W(f.pts.back().x, f.pts.back().y, 0.5f), 8.0f, { 0.85f, 0.9f, 1.0f }, 3.0f * k });
+        }
+        for (const auto& sc : g.scrolls)
+            if (lights.size() < 14) { Color c = SPELLS[sc.spell].col; lights.push_back({ W(sc.pos.x, sc.pos.y - 10, 0.4f), 3.5f, { c.r / 255.0f, c.g / 255.0f, c.b / 255.0f }, 1.3f }); }
         int n = 0;
         for (const auto& o : g.orbs) {
-            if (n++ >= 4) break;
+            if (n++ >= 6) break;
             lights.push_back({ W(o.pos.x, o.pos.y, 0.2f), 2.6f, o.heal ? Vector3{ 0.4f, 1.0f, 0.5f } : Vector3{ 0.75f, 0.5f, 1.0f }, 1.2f });
         }
     }
-    Vector4 lp[8], lc[8];
-    int nl = (int)std::min<size_t>(8, lights.size());
+    Vector4 lp[16], lc[16];
+    int nl = (int)std::min<size_t>(16, lights.size());
     for (int i = 0; i < nl; ++i) {
         lp[i] = { lights[i].p.x, lights[i].p.y, lights[i].p.z, lights[i].radius };
         lc[i] = { lights[i].col.x, lights[i].col.y, lights[i].col.z, lights[i].power };
@@ -1188,7 +1562,15 @@ void Renderer::DrawSky(const Game& g) {
 }
 
 void Renderer::DrawWorld(const Game& g) {
-    Part(far, MatrixIdentity(), WHITE);
+    if (!shadowPass) {                                       // far scenery: gentle aerial haze instead of the full gameplay fog
+        float fn = 40.0f, ff = 520.0f;
+        SetShaderValue(lit, locFogNear, &fn, SHADER_UNIFORM_FLOAT); SetShaderValue(lit, locFogFar, &ff, SHADER_UNIFORM_FLOAT);
+    }
+    Part(far, MatrixIdentity(), WHITE, shadowPass ? 0.0f : 0.8f);    // self-light: far scenery is mostly in shade; snow should still read white
+    if (!shadowPass) {
+        float fn = 16.0f, ff = night > 0.5f ? 110.0f : 175.0f;
+        SetShaderValue(lit, locFogNear, &fn, SHADER_UNIFORM_FLOAT); SetShaderValue(lit, locFogFar, &ff, SHADER_UNIFORM_FLOAT);
+    }
     float cx = cam.target.x;
     for (size_t i = 0; i < chunks.size(); ++i)
         if (chunkX0[i] + world::CHUNK_W > cx - 45 && chunkX0[i] < cx + 45) {
@@ -1197,6 +1579,20 @@ void Renderer::DrawWorld(const Game& g) {
             DrawModel(groundChunks[i], { 0, 0, 0 }, 1.0f, WHITE);
             if (barkChunks[i].meshCount) Part(barkChunks[i], MatrixIdentity(), WHITE);
         }
+    for (size_t i = 0; i < crumbleModels.size(); ++i) {           // rotten branches: tremble when stood on, snap and fall, then regrow
+        if (!crumbleModels[i].meshCount || std::fabs(crumbleCenter[i].x - cx) > 30) continue;
+        float tr = i < g.crumbleT.size() ? g.crumbleT[i] : 0, gone = i < g.crumbleGone.size() ? g.crumbleGone[i] : 0;
+        Vector3 c = crumbleCenter[i];
+        Matrix m = MatrixIdentity();
+        if (gone > 0) {
+            float ft = 4.0f - gone;
+            if (ft > 1.4f && gone > 0.6f) continue;                  // fallen out of sight; regrows during the last 0.6 s
+            if (gone <= 0.6f) { float k = 1.0f - gone / 0.6f; m = MatrixMultiply(MatrixMultiply(MatrixTranslate(-c.x, -c.y, -c.z), MatrixScale(k, k, k)), MatrixTranslate(c.x, c.y, c.z)); }
+            else m = MatrixMultiply(MatrixMultiply(MatrixMultiply(MatrixTranslate(-c.x, -c.y, -c.z), MatrixRotateZ(ft * 1.6f * (H((int)i, 3) < 0.5f ? 1 : -1))), MatrixRotateX(ft * 0.7f)),
+                                    MatrixTranslate(c.x, c.y - 4.5f * ft * ft, c.z));
+        } else if (tr > 0) m = MatrixTranslate(std::sin(g.time * 70) * 0.035f * (0.3f + tr / 0.55f), -0.04f * tr / 0.55f, 0);
+        Part(crumbleModels[i], m, WHITE);
+    }
     rlDisableBackfaceCulling();
     for (size_t i = 0; i < leafChunks.size(); ++i)
         if (leafChunks[i].meshCount && chunkX0[i] + world::CHUNK_W > cx - 45 && chunkX0[i] < cx + 45) {
@@ -1208,10 +1604,11 @@ void Renderer::DrawWorld(const Game& g) {
     for (const auto& m : mushrooms) {
         if (std::fabs(m.p.x - cx) > 22) continue;
         float s = m.s;
-        Part(cube, Box({ s * 0.32f, s * 0.9f, s * 0.32f }, { m.p.x, m.p.y + s * 0.45f, m.p.z }), { 226, 214, 190, 255 });
-        float em = (m.glow && night > 0.2f) ? 0.5f + 1.1f * night : 0.0f;
-        Part(sphere, Box({ s * 1.4f, s * 0.6f, s * 1.4f }, { m.p.x, m.p.y + s * 0.92f, m.p.z }), m.cap, em);
-        if (!shadowPass && em > 0) glows.push_back({ { m.p.x, m.p.y + s, m.p.z }, s * 2.2f, { m.cap.r, m.cap.g, m.cap.b, 45 } });
+        Part(sphere, Box({ s * 0.26f, s * 1.9f, s * 0.26f }, { m.p.x, m.p.y + s * 0.45f, m.p.z }), { 214, 226, 230, 255 }, night > 0.2f ? 0.25f * night : 0.0f);
+        float em = (m.glow && night > 0.2f) ? 0.5f + 1.1f * night : 0.25f;
+        Part(sphere, Box({ s * 1.5f, s * 0.7f, s * 1.5f }, { m.p.x, m.p.y + s * 0.95f, m.p.z }), m.cap, em);
+        Part(sphere, Box({ s * 1.3f, s * 0.25f, s * 1.3f }, { m.p.x, m.p.y + s * 0.82f, m.p.z }), Shade(m.cap, 1.4f), em * 1.3f);
+        if (!shadowPass && night > 0.2f) glows.push_back({ { m.p.x, m.p.y + s, m.p.z }, s * 2.4f, { m.cap.r, m.cap.g, m.cap.b, (unsigned char)(55 * night) } });
     }
     if (!shadowPass) {
         Color wt = Mix(skyHor, skyTop, 0.35f);
@@ -1223,9 +1620,22 @@ void Renderer::DrawWorld(const Game& g) {
         }
     }
     if (g.state == State::Title) return;
-    for (const auto& e : g.enemies) DrawWolf(g, e);
+    for (const auto& e : g.enemies) {
+        auto it = canim.find(e.uid);
+        if (useHero && it != canim.end() && it->second.cur >= 0 && (e.flying ? hawkRig.ok : wolfRig.ok)) {
+            if (e.flying) DrawHawkRig(g, e, it->second); else DrawWolfRig(g, e, it->second);
+        } else DrawWolf(g, e);
+    }
+    if (useHero) DrawCorpses(g);
     DrawPlayer(g);
     DrawArrows(g);
+}
+
+float Renderer::GroundAt(const Game& g, float x, float z) const {      // top of the walkable ground under (x, z), or far below
+    if (z < ZB - 0.1f || z > ZF + 0.4f) return -100.0f;
+    int col = (int)std::floor(x);
+    if (col < 0 || col >= g.lvl.w || g.lvl.surf[col] < 0) return -100.0f;
+    return (float)(levelRows - g.lvl.surf[col]);
 }
 
 void Renderer::DrawFx(const Game& g) {
@@ -1252,50 +1662,471 @@ void Renderer::DrawFx(const Game& g) {
             Part(sphere, Box({ 0.16f, 0.16f, 0.16f }, p), c, 1.6f);
             glows.push_back({ p, 0.45f, { c.r, c.g, c.b, 70 } });
         }
-        // particles (gameplay bursts)
-        for (const auto& q : g.parts) {
-            float life = std::clamp(q.life / q.maxLife, 0.0f, 1.0f);
-            float sz = q.size / world::TILE * 1.6f * (0.5f + 0.5f * life);
-            Vector3 p = W(q.pos.x, q.pos.y, (H((int)(q.maxLife * 1000), 3) - 0.5f) * 0.8f);
-            Part(cube, Box({ sz, sz, sz }, p), q.col, 1.0f + life * 0.6f);
+        // ---------------- magic
+        auto Seg = [&](Vector3 a, Vector3 b2, float th, Color c, float em) {
+            Vector3 d = Vector3Subtract(b2, a);
+            float len = Vector3Length(d);
+            if (len < 1e-4f) return;
+            Matrix rot = QuaternionToMatrix(QuaternionFromVector3ToVector3({ 1, 0, 0 }, Vector3Scale(d, 1 / len)));
+            Part(cube, MatrixMultiply(MatrixMultiply(MatrixMultiply(MatrixScale(len, th, th), MatrixTranslate(len / 2, 0, 0)), rot), MatrixTranslate(a.x, a.y, a.z)), c, em);
+        };
+        // fire particles: spawn from bolts, explosions, burning wolves and the casting hand, then simulate
+        const float fdt = std::min(frameDt, 1.0f / 30);
+        auto Cap = [&](Vector3 a, Vector3 b2, float th, Color c, float em) {     // rounded capsule-like segment (stretched sphere)
+            Vector3 d = Vector3Subtract(b2, a);
+            float len = Vector3Length(d);
+            if (len < 1e-4f) return;
+            Matrix rot = QuaternionToMatrix(QuaternionFromVector3ToVector3({ 1, 0, 0 }, Vector3Scale(d, 1 / len)));
+            Vector3 m = Vector3Lerp(a, b2, 0.5f);
+            Part(sphere, MatrixMultiply(MatrixMultiply(MatrixScale(len * 1.7f + th, th * 2, th * 2), rot), MatrixTranslate(m.x, m.y, m.z)), c, em);   // overlapping: reads as one smooth root
+        };
+        for (const auto& b : g.bolts) {
+            Vector3 p = W(b.pos.x, b.pos.y, 0.25f);
+            float dir = b.vel.x < 0 ? -1.0f : 1.0f;
+            const float travel = std::fabs(b.vel.x) / world::TILE * fdt;      // fill the whole distance moved this frame
+            int n = 3 + (int)(travel * 26);
+            for (int i = 0; i < n; ++i) {
+                float back = FR(0, travel + 0.1f);
+                SpawnFlame({ p.x - dir * back + FR(-0.05f, 0.05f), p.y + FR(-0.06f, 0.06f), p.z + FR(-0.06f, 0.06f) },
+                           { -dir * FR(0.8f, 2.0f), FR(0.2f, 0.9f), FR(-0.25f, 0.25f) }, FR(0.16f, 0.34f), FR(0.38f, 0.62f), 0);
+            }
+            if (FR(0, 1) < fdt * 22) SpawnFlame({ p.x - dir * 0.2f, p.y + 0.05f, p.z }, { -dir * 0.4f, FR(0.5f, 0.9f), FR(-0.1f, 0.1f) }, FR(0.7f, 1.1f), FR(0.25f, 0.4f), 1);
+            if (FR(0, 1) < fdt * 30) SpawnFlame(p, { -dir * FR(1, 3), FR(0.5f, 2.0f), FR(-1, 1) }, FR(0.3f, 0.6f), 0.06f, 2);
+            Part(sphere, Box({ 0.17f, 0.17f, 0.17f }, p), { 255, 246, 220, 255 }, 3.5f);     // white-hot heart
+            glows.push_back({ p, 1.1f, { 255, 110, 30, 80 } });
+            glows.push_back({ p, 0.45f, { 255, 230, 160, 150 } });
+        }
+        for (const auto& f : g.fx)
+            if (f.id > lastFxId) {
+                if (f.kind == 4) {                                    // explosion: fireball, sparks, rolling smoke
+                    Vector3 p = W(f.a.x, f.a.y, 0.3f);
+                    for (int i = 0; i < 22; ++i) {
+                        Vector3 d = Vector3Normalize({ FR(-1, 1), FR(-0.6f, 1), FR(-1, 1) });
+                        float sp = FR(1.5f, 4.5f);
+                        SpawnFlame(Vector3Add(p, Vector3Scale(d, 0.15f)), Vector3Scale(d, sp), FR(0.3f, 0.6f), FR(0.35f, 0.65f), 0);
+                    }
+                    for (int i = 0; i < 26; ++i) SpawnFlame(p, { FR(-5, 5), FR(1, 6), FR(-3, 3) }, FR(0.4f, 0.9f), FR(0.05f, 0.08f), 2);
+                    for (int i = 0; i < 14; ++i) SpawnFlame(Vector3Add(p, { FR(-0.3f, 0.3f), FR(0, 0.3f), FR(-0.3f, 0.3f) }), { FR(-0.6f, 0.6f), FR(0.6f, 1.4f), FR(-0.4f, 0.4f) }, FR(1.0f, 1.7f), FR(0.5f, 0.8f), 1);
+                    for (int i = 0; i < 10; ++i) SpawnFlame(Vector3Add(p, { FR(-0.4f, 0.4f), FR(0.1f, 0.5f), FR(-0.3f, 0.3f) }), { FR(-0.3f, 0.3f), FR(0.25f, 0.6f), FR(-0.2f, 0.2f) }, FR(2.6f, 4.0f), FR(0.7f, 1.1f), 1);   // lingering smoke
+                    for (int i = 0; i < 22; ++i) SpawnFlame(p, { FR(-3.5f, 3.5f), FR(1.5f, 5.0f), FR(-2, 2) }, FR(1.4f, 2.6f), FR(0.05f, 0.09f), 3);                         // bouncing embers
+                    float gy = GroundAt(g, p.x, 0.0f);
+                    bool nearGround = gy > -50 && p.y - gy < 1.6f;
+                    for (int i = 0; i < 16; ++i) {                                     // debris: dirt clods, grass, bark
+                        Color dc = i % 3 == 0 ? Color{ 96, 132, 52, 255 } : i % 3 == 1 ? Color{ 92, 66, 44, 255 } : Color{ 120, 96, 70, 255 };
+                        SpawnFlame(Vector3Add(p, { FR(-0.2f, 0.2f), FR(-0.1f, 0.2f), FR(-0.2f, 0.2f) }), { FR(-3.5f, 3.5f), FR(2.0f, 6.0f), FR(-2.0f, 2.0f) }, FR(1.6f, 2.6f), FR(0.05f, 0.12f), 4, dc);
+                    }
+                    if (nearGround) {
+                        for (int i = 0; i < 18; ++i) {                                 // dust ring along the ground
+                            float a = 6.2832f * i / 18;
+                            SpawnFlame({ p.x + std::cos(a) * 0.3f, gy + 0.15f, p.z + std::sin(a) * 0.3f }, { std::cos(a) * FR(2.5f, 3.5f), 0.25f, std::sin(a) * FR(1.5f, 2.5f) }, FR(0.7f, 1.1f), FR(0.35f, 0.5f), 5, { 150, 128, 100, 255 });
+                        }
+                        scorches.push_back({ { p.x, gy + 0.012f, std::clamp(p.z, ZB + 0.6f, ZF - 0.2f) }, FR(0.8f, 1.1f), 0 });
+                        if (scorches.size() > 24) scorches.erase(scorches.begin());
+                    }
+                    heat.push_back({ p, 1.0f, 0 });
+                }
+                if (f.kind == SP_FROST) {                             // ice crystals erupt in a ring, cold shockwave, frost on the ground, blizzard
+                    Vector3 c = W(f.a.x, f.a.y, 0);
+                    float R = f.b.x / world::TILE;
+                    for (int i = 0; i < 30; ++i) {
+                        float a = 6.2832f * i / 30 + FR(-0.1f, 0.1f), rad = R * (0.45f + 0.55f * std::sqrt(FR(0, 1)));
+                        float x = c.x + std::cos(a) * rad, z = std::clamp(c.z + std::sin(a) * rad * 0.55f, ZB + 0.3f, ZF - 0.05f);
+                        float gy = GroundAt(g, x, z);
+                        if (gy < -50 || std::fabs(gy - c.y) > 1.5f) continue;
+                        float big = rad / R;
+                        crystals.push_back({ { x, gy - 0.05f, z }, (0.35f + 0.75f * big) * FR(0.7f, 1.2f), FR(0.07f, 0.15f) * (0.7f + big * 0.5f),
+                                             std::sin(a) * FR(0.2f, 0.5f), -std::cos(a) * FR(0.3f, 0.6f), FR(0, 6.28f), FR(-0.05f, 0.04f), FR(1.1f, 1.6f) });
+                    }
+                    for (int i = 0; i < 5; ++i)                       // a few tall spikes close around the caster
+                        crystals.push_back({ { c.x + FR(-0.7f, 0.7f), c.y - 0.05f, std::clamp(c.z + FR(-0.6f, -0.2f), ZB + 0.3f, ZF) }, FR(0.6f, 1.0f), FR(0.1f, 0.16f), FR(-0.3f, 0.3f), FR(-0.3f, 0.3f), FR(0, 6.28f), FR(-0.08f, 0.0f), FR(1.2f, 1.6f) });
+                    for (int i = 0; i < 36; ++i) {                    // rolling cold mist shockwave
+                        float a = 6.2832f * i / 36;
+                        SpawnFlame({ c.x + std::cos(a) * 0.3f, c.y + FR(0.05f, 0.3f), c.z + std::sin(a) * 0.2f }, { std::cos(a) * FR(4.5f, 6.5f), FR(0.1f, 0.5f), std::sin(a) * FR(2.0f, 3.0f) },
+                                   FR(0.6f, 0.95f), FR(0.3f, 0.5f), 5, { 180, 210, 245, 255 });
+                    }
+                    for (int i = 0; i < 36; ++i)                      // glittering ice dust
+                        SpawnFlame({ c.x + FR(-R, R), c.y + FR(0.1f, 1.2f), c.z + FR(-1.2f, 0.6f) }, { FR(-0.6f, 0.6f), FR(0.4f, 1.4f), FR(-0.3f, 0.3f) }, FR(0.8f, 1.6f), FR(0.05f, 0.09f), 7, { 210, 240, 255, 255 });
+                    for (int i = 0; i < 14; ++i)                      // frost spreading over the grass
+                        frosts.push_back({ { c.x + FR(-R, R) * 0.9f, 0, std::clamp(c.z + FR(-1.4f, 0.6f), ZB + 0.3f, ZF - 0.1f) }, FR(0.5f, 0.9f), 0 });
+                    for (auto& fr : frosts) if (fr.age == 0 && fr.p.y == 0) { float gy = GroundAt(g, fr.p.x, fr.p.z); fr.p.y = gy > -50 ? gy + 0.015f : -999; }
+                    frosts.erase(std::remove_if(frosts.begin(), frosts.end(), [](const Scorch& fr) { return fr.p.y < -500; }), frosts.end());
+                    novas.push_back({ c, R, 0 });
+                    frostFlash = 1.0f;
+                }
+                if (f.kind == SP_ROOT) {                              // the ground tears open: dirt, dust, green motes
+                    for (int i = 0; i < 18; ++i) {
+                        float x = f.a.x + (f.b.x - f.a.x) * FR(0, 1);
+                        Vector3 q = W(x, f.a.y, FR(-0.8f, 0.6f));
+                        SpawnFlame(q, { FR(-1.2f, 1.2f), FR(1.5f, 4.0f), FR(-0.8f, 0.8f) }, FR(1.2f, 2.0f), FR(0.05f, 0.11f), 4, i % 3 ? Color{ 92, 66, 44, 255 } : Color{ 96, 132, 52, 255 });
+                        if (i % 2) SpawnFlame(q, { FR(-0.6f, 0.6f), FR(0.2f, 0.6f), FR(-0.3f, 0.3f) }, FR(0.7f, 1.2f), FR(0.3f, 0.5f), 5, { 120, 100, 72, 255 });
+                        SpawnFlame(Vector3Add(q, { 0, 0.2f, 0 }), { FR(-0.2f, 0.2f), FR(0.4f, 1.0f), FR(-0.2f, 0.2f) }, FR(1.0f, 1.8f), FR(0.06f, 0.1f), 7, { 150, 240, 110, 255 });
+                    }
+                    for (int i = 0; i < 4; ++i)                       // torn earth along the line
+                        scorches.push_back({ W(f.a.x + (f.b.x - f.a.x) * (i + 0.5f) / 4, f.a.y, FR(-0.6f, 0.2f)), FR(0.5f, 0.7f), 18.0f });
+                }
+                lastFxId = std::max(lastFxId, f.id);
+            }
+        for (const auto& ev : g.events) {                     // gameplay events -> hit tufts, death dust, landing and roll dust, wood chips
+            if (ev.id <= lastEventId) continue;
+            lastEventId = ev.id;
+            Vector3 p = W(ev.pos.x, ev.pos.y, 0.1f);
+            float d = ev.dir >= 0 ? 1.0f : -1.0f;
+            Color fur = ev.col.a ? ev.col : Color{ 128, 116, 104, 255 };
+            switch (ev.type) {
+            case EV_HIT: case EV_CRIT: {
+                bool crit = ev.type == EV_CRIT;
+                for (int i = 0; i < (crit ? 12 : 7); ++i)       // fur tufts
+                    SpawnFlame(Vector3Add(p, { FR(-0.15f, 0.15f), FR(-0.1f, 0.15f), FR(-0.15f, 0.15f) }), { d * FR(0.8f, 2.8f), FR(0.8f, 2.6f), FR(-1, 1) }, FR(0.6f, 1.1f), FR(0.06f, 0.1f), 6, Shade(fur, FR(0.8f, 1.2f)));
+                for (int i = 0; i < (crit ? 5 : 2); ++i)        // a few dark droplets
+                    SpawnFlame(p, { d * FR(1, 3), FR(1, 2.5f), FR(-0.8f, 0.8f) }, FR(0.6f, 1.0f), FR(0.035f, 0.05f), 6, { 110, 14, 16, 255 });
+                for (int i = 0; i < (crit ? 14 : 4); ++i)       // blade sparks
+                    SpawnFlame(p, { d * FR(1.5f, 5.0f), FR(0.5f, 3.5f), FR(-1.5f, 1.5f) }, FR(0.15f, 0.35f), FR(0.03f, 0.05f), 2);
+                if (crit) glows.push_back({ p, 0.8f, { 255, 230, 160, 140 } });
+                break;
+            }
+            case EV_DEATH: {
+                float sc = std::max(1.0f, ev.dir);
+                for (int i = 0; i < 34; ++i)                    // the body dissolves into motes that drift up
+                    SpawnFlame(Vector3Add(p, { FR(-0.5f, 0.5f) * sc, FR(-0.3f, 0.2f) * sc, FR(-0.25f, 0.25f) }), { FR(-0.3f, 0.3f), FR(0.3f, 1.1f), FR(-0.2f, 0.2f) }, FR(1.0f, 2.2f), FR(0.07f, 0.13f), 7,
+                               i % 4 == 0 ? Color{ 255, 240, 210, 255 } : Shade(fur, 1.3f));
+                for (int i = 0; i < 8; ++i)
+                    SpawnFlame({ p.x + FR(-0.5f, 0.5f), p.y - 0.25f, p.z + FR(-0.3f, 0.3f) }, { FR(-1, 1), FR(0.1f, 0.4f), FR(-0.5f, 0.5f) }, FR(0.8f, 1.3f), FR(0.3f, 0.5f), 5, { 140, 126, 108, 255 });
+                break;
+            }
+            case EV_LAND: case EV_JUMP: case EV_ROLL: {
+                int n = ev.type == EV_LAND ? (int)std::clamp(ev.dir / 70.0f, 4.0f, 14.0f) : ev.type == EV_ROLL ? 7 : 3;
+                for (int i = 0; i < n; ++i) {
+                    float sx = ev.type == EV_ROLL ? -d * FR(0.6f, 1.8f) : (i % 2 ? 1.0f : -1.0f) * FR(0.8f, 2.2f);
+                    SpawnFlame({ p.x + FR(-0.15f, 0.15f), p.y + 0.06f, p.z + FR(-0.2f, 0.2f) }, { sx, FR(0.15f, 0.5f), FR(-0.6f, 0.6f) }, FR(0.5f, 0.9f), FR(0.2f, 0.34f), 5, { 156, 136, 104, 255 });
+                }
+                if (ev.type == EV_LAND)
+                    for (int i = 0; i < 4; ++i) SpawnFlame(p, { FR(-1.5f, 1.5f), FR(1.0f, 2.2f), FR(-0.8f, 0.8f) }, FR(0.8f, 1.2f), FR(0.03f, 0.05f), 4, { 96, 134, 54, 255 });   // grass bits
+                break;
+            }
+            case EV_BREAK:
+                for (int i = 0; i < 9; ++i)
+                    SpawnFlame(Vector3Add(p, { FR(-0.4f, 0.4f), 0, FR(-0.3f, 0.3f) }), { FR(-1.5f, 1.5f), FR(0.5f, 2.5f), FR(-0.8f, 0.8f) }, FR(1.5f, 2.2f), FR(0.05f, 0.12f), 4, i % 2 ? Color{ 92, 78, 66, 255 } : Color{ 130, 104, 76, 255 });
+                for (int i = 0; i < 3; ++i) SpawnFlame(p, { FR(-0.5f, 0.5f), FR(0.1f, 0.4f), 0 }, FR(0.8f, 1.2f), 0.35f, 5, { 120, 100, 80, 255 });
+                break;
+            }
+        }
+        if (g.pl.exhaustT > 0 && FR(0, 1) < fdt * 5)          // panting breath
+            SpawnFlame(W(g.pl.box.x + g.pl.box.w / 2 + g.pl.facing * 9.0f, g.pl.box.y + 8, 0.3f), { g.pl.facing * FR(0.3f, 0.6f), FR(0.1f, 0.3f), 0 }, FR(0.6f, 0.9f), FR(0.08f, 0.12f), 5, { 235, 240, 245, 255 });
+        if (g.pl.sprinting && g.pl.onGround && FR(0, 1) < fdt * 25)   // kicked-up dust while sprinting
+            SpawnFlame(W(g.pl.box.x + g.pl.box.w / 2 - g.pl.facing * 8.0f, g.pl.box.y + g.pl.box.h, FR(-0.2f, 0.2f)), { -g.pl.facing * FR(0.8f, 1.6f), FR(0.2f, 0.6f), FR(-0.3f, 0.3f) }, FR(0.4f, 0.7f), FR(0.18f, 0.3f), 5, { 160, 140, 108, 255 });
+        {                                                     // footstep dust while running
+            float ph = runPhase / PI;
+            if (g.pl.onGround && std::fabs(g.pl.vel.x) > 80 && std::floor(ph) != std::floor(lastStepPhase)) {
+                Vector3 f = W(g.pl.box.x + g.pl.box.w / 2 - g.pl.facing * 4.0f, g.pl.box.y + g.pl.box.h, 0.05f);
+                for (int i = 0; i < 2; ++i)
+                    SpawnFlame({ f.x + FR(-0.1f, 0.1f), f.y + 0.05f, f.z + FR(-0.1f, 0.1f) }, { -g.pl.facing * FR(0.3f, 0.8f), FR(0.1f, 0.35f), FR(-0.3f, 0.3f) }, FR(0.45f, 0.7f), FR(0.14f, 0.22f), 5, { 160, 140, 108, 255 });
+            }
+            lastStepPhase = ph;
+        }
+        for (const auto& e : g.enemies)
+            if (e.burnT > 0) {
+                int n = 1 + (int)(fdt * 120);
+                for (int i = 0; i < n; ++i)
+                    SpawnFlame(W(e.box.x + FR(0.1f, 0.9f) * e.box.w, e.box.y + FR(0.2f, 0.7f) * e.box.h, FR(-0.25f, 0.25f)), { FR(-0.2f, 0.2f), FR(1.0f, 1.8f), FR(-0.1f, 0.1f) },
+                               FR(0.22f, 0.4f), FR(0.26f, 0.42f), 0);
+                if (FR(0, 1) < fdt * 6) SpawnFlame(W(e.box.x + e.box.w / 2, e.box.y, 0), { FR(-0.2f, 0.2f), FR(0.6f, 1.0f), 0 }, FR(1.0f, 1.5f), 0.3f, 1);
+            }
+        if (g.pl.castT > 0 && g.pl.castSpell == SP_FIRE)
+            for (int i = 0; i < 2; ++i)
+                SpawnFlame(W(g.pl.box.x + g.pl.box.w / 2 + g.pl.facing * 16.0f, g.pl.box.y + 14, 0.3f), { FR(-0.3f, 0.3f), FR(0.6f, 1.2f), FR(-0.2f, 0.2f) }, FR(0.15f, 0.3f), FR(0.2f, 0.3f), 0);
+        const float wnd = Wind(g.time);
+        for (auto& q : fire) {
+            q.age += fdt;
+            float prevY = q.p.y;
+            q.p = Vector3Add(q.p, Vector3Scale(q.v, fdt));
+            q.rot += q.spin * fdt;
+            switch (q.type) {
+            case 0: q.v = Vector3Scale(q.v, 1.0f - 3.5f * fdt); q.v.y += 2.2f * fdt; break;                    // flame: drag + buoyancy
+            case 1: q.v = Vector3Scale(q.v, 1.0f - 1.2f * fdt); q.v.y += 0.5f * fdt; q.v.x += wnd * 0.35f * fdt; break;   // smoke drifts with the wind
+            case 2: q.v.y -= 7.0f * fdt; break;
+            case 5: q.v = Vector3Scale(q.v, 1.0f - 2.6f * fdt); q.v.y += 0.12f * fdt; q.v.x += wnd * 0.4f * fdt; break;
+            case 7: q.v = Vector3Scale(q.v, 1.0f - 0.8f * fdt); q.v.y += 0.25f * fdt; q.v.x += wnd * 0.25f * fdt; break;
+            case 8: q.v.x += (std::sin(q.age * 2.7f + q.rot) * 0.5f + wnd * 0.3f - q.v.x) * fdt * 2; { float gy = GroundAt(g, q.p.x, q.p.z); if (q.p.y < gy + 0.02f) { q.p.y = gy + 0.02f; q.v = { 0, 0, 0 }; } } break;   // snowflake: sways, settles
+            default: {                                                                                           // 3 ember, 4 debris, 6 droplet: fall and hit the ground
+                q.v.y -= (q.type == 3 ? 4.0f : q.type == 6 ? 7.0f : 9.8f) * fdt;
+                if (q.type != 4) q.v = Vector3Scale(q.v, 1.0f - 0.6f * fdt);
+                float gy = GroundAt(g, q.p.x, q.p.z);
+                if (q.p.y < gy && prevY >= gy - 0.05f) {
+                    q.p.y = gy + 0.005f;
+                    if (q.type == 6) { q.v = { 0, 0, 0 }; q.spin = 0; }                                         // droplets and fur settle
+                    else { q.v.y = -q.v.y * (q.type == 3 ? 0.45f : 0.3f); q.v.x *= 0.6f; q.v.z *= 0.6f; q.spin *= 0.6f; }
+                }
+            }
+            }
+        }
+        fire.erase(std::remove_if(fire.begin(), fire.end(), [](const FireP& q) { return q.age >= q.life; }), fire.end());
+        if (fire.size() > 4000) fire.erase(fire.begin(), fire.begin() + (fire.size() - 4000));
+        for (const auto& q : fire)                                 // debris chunks are real lit geometry
+            if (q.type == 4) {
+                float fade = std::min(1.0f, (q.life - q.age) * 3);
+                Matrix m = MatrixMultiply(MatrixMultiply(MatrixScale(q.size * fade, q.size * 0.7f * fade, q.size * fade), MatrixRotateXYZ({ q.rot, q.rot * 0.7f, q.rot * 1.3f })), MatrixTranslate(q.p.x, q.p.y, q.p.z));
+                Part(cube, m, q.c);
+            }
+        for (auto& h2 : heat) h2.age += fdt;
+        heat.erase(std::remove_if(heat.begin(), heat.end(), [](const Scorch& h2) { return h2.age > 1.1f; }), heat.end());
+        for (auto& sc : scorches) sc.age += fdt;
+        scorches.erase(std::remove_if(scorches.begin(), scorches.end(), [](const Scorch& sc) { return sc.age > 30; }), scorches.end());
+        for (const auto& f : g.fx) {
+            float k = std::clamp(f.t / f.life, 0.0f, 1.0f), fade = 1 - k;
+            if (f.kind == 4) {                                // fire explosion
+                Vector3 p = W(f.a.x, f.a.y, 0.3f);
+                glows.push_back({ p, 2.4f * (0.4f + k), { 255, 130, 40, (unsigned char)(120 * fade * fade) } });
+                float sr = 0.3f + 2.6f * std::sqrt(k);                               // shockwave ring
+                Part(ring, MatrixMultiply(MatrixMultiply(MatrixScale(sr, sr * 0.45f, 0.3f), MatrixRotateX(PI / 2)), MatrixTranslate(p.x, p.y - 0.1f, p.z)), { 255, 220, 170, (unsigned char)(150 * fade) }, 1.6f * fade);
+                if (k < 0.2f) glows.push_back({ p, 0.8f, { 255, 200, 130, (unsigned char)(110 * (1 - k * 5)) } });
+            } else if (f.kind == SP_FROST) {                  // expanding ice ring + crystal shards
+                Vector3 c = W(f.a.x, f.a.y, 0);
+                float r = f.b.x / world::TILE * (0.25f + 0.75f * std::sqrt(k));
+                Matrix ringM = MatrixMultiply(MatrixMultiply(MatrixScale(r, r * 0.4f, 0.6f), MatrixRotateX(PI / 2)), MatrixTranslate(c.x, c.y + 0.06f, c.z));
+                Part(ring, ringM, { 200, 235, 255, (unsigned char)(200 * fade) }, 2.2f * fade);
+                glows.push_back({ Vector3Add(c, { 0, 0.5f, 0 }), r * 1.0f, { 100, 180, 255, (unsigned char)(50 * fade) } });
+                if (k < 0.2f) glows.push_back({ Vector3Add(c, { 0, 0.6f, 0 }), 1.1f, { 200, 230, 255, (unsigned char)(110 * (1 - k * 5)) } });
+            } else if (f.kind == SP_LIGHTNING) {              // jagged bolts between hand and each target, re-jittered every frame
+                for (size_t i = 0; i + 1 < f.pts.size(); ++i) {
+                    Vector3 a = W(f.pts[i].x, f.pts[i].y, 0.3f), b2 = W(f.pts[i + 1].x, f.pts[i + 1].y, 0.3f);
+                    const int N = 7;
+                    Vector3 prev = a;
+                    for (int s2 = 1; s2 <= N; ++s2) {
+                        float u = (float)s2 / N, seed = (float)((int)(g.time * 30) * 13 + i * 7 + s2);
+                        Vector3 q = Vector3Lerp(a, b2, u);
+                        if (s2 < N) { q.y += (H((int)seed, 41) - 0.5f) * 0.7f; q.z += (H((int)seed, 42) - 0.5f) * 0.4f; q.x += (H((int)seed, 43) - 0.5f) * 0.15f; }
+                        Seg(prev, q, 0.035f, { 240, 245, 255, 255 }, 3.2f);
+                        Seg(prev, q, 0.09f, { 255, 236, 110, (unsigned char)(90 * fade) }, 2.0f);
+                        prev = q;
+                    }
+                    glows.push_back({ b2, 0.9f, { 255, 240, 140, (unsigned char)(140 * fade) } });
+                }
+                if (!f.pts.empty()) glows.push_back({ W(f.pts[0].x, f.pts[0].y, 0.3f), 0.6f, { 255, 240, 160, (unsigned char)(150 * fade) } });
+            } else if (f.kind == SP_ROOT) {                   // gnarled roots burst from the ground, curl, then sink back
+                float grow = std::min(1.0f, k * 4.5f), sink = k > 0.6f ? (k - 0.6f) / 0.4f : 0;
+                int n = (int)((f.b.x - f.a.x) / 13);
+                for (int i = 0; i < n; ++i) {
+                    float px = f.a.x + (i + 0.5f) * 13 + (H(i, 51) - 0.5f) * 8;
+                    Vector3 base = W(px, f.a.y + 3, (H(i, 52) - 0.5f) * 1.4f);
+                    float h = (0.8f + 0.9f * H(i, 53)) * grow * (1 - sink), lean = (H(i, 54) - 0.5f) * 1.2f, curl = 1.2f + 1.5f * H(i, 55);
+                    Vector3 prev = base;
+                    const int SEG = 12;
+                    for (int s2 = 1; s2 <= SEG; ++s2) {
+                        float u = (float)s2 / SEG;
+                        Vector3 q = { base.x + lean * h * u * u + 0.12f * std::sin(u * curl * 3 + i), base.y + h * u, base.z + 0.15f * std::cos(u * curl * 2 + i) };
+                        float th = 0.16f * (1.0f - 0.8f * u) * (0.6f + 0.4f * grow);
+                        Color rc = Mix(Color{ 66, 48, 32, 255 }, Color{ 92, 112, 48, 255 }, u * u * u);
+                        Cap(prev, q, th, rc, 0);
+                        if (s2 == 4 || s2 == 8) Cap(q, { q.x + 0.1f * (i % 2 ? 1 : -1), q.y + 0.04f, q.z + 0.05f }, 0.03f, { 60, 44, 30, 255 }, 0);   // thorns
+                        prev = q;
+                    }
+                    if (H(i, 56) < 0.5f) Part(sphere, Box({ 0.12f, 0.03f, 0.08f }, { prev.x + 0.05f, prev.y, prev.z }), { 110, 170, 60, 255 });   // a leaf at the tip
+                    Part(sphere, Box({ 0.4f, 0.12f, 0.35f }, { base.x, base.y - 0.03f, base.z }), { 84, 62, 42, 255 });                        // heaved soil
+                }
+                glows.push_back({ W((f.a.x + f.b.x) / 2, f.a.y - 10, 0), 1.6f, { 120, 230, 90, (unsigned char)(50 * fade) } });
+            }
+        }
+        // ---- Frost Nova: crystals grow (with overshoot), glint, then shatter into falling shards
+        for (auto& cr : crystals) {
+            cr.age += fdt;
+            if (cr.age >= cr.life) {
+                Vector3 mid = { cr.p.x, cr.p.y + cr.h * 0.5f, cr.p.z };
+                for (int i = 0; i < 5; ++i) SpawnFlame(Vector3Add(mid, { FR(-0.1f, 0.1f), FR(-0.2f, 0.3f), FR(-0.1f, 0.1f) }), { FR(-1.5f, 1.5f), FR(0.5f, 2.5f), FR(-0.8f, 0.8f) }, FR(0.7f, 1.2f), FR(0.04f, 0.09f), 4, { 200, 230, 255, 255 });
+                for (int i = 0; i < 3; ++i) SpawnFlame(mid, { FR(-0.5f, 0.5f), FR(0.2f, 0.8f), FR(-0.3f, 0.3f) }, FR(0.5f, 0.9f), 0.06f, 7, { 230, 245, 255, 255 });
+                continue;
+            }
+            float u = std::min(1.0f, cr.age / 0.16f), grow = 1 + 2.70158f * std::pow(u - 1, 3) + 1.70158f * std::pow(u - 1, 2);   // ease-out-back
+            float melt = cr.age > cr.life - 0.15f ? (cr.life - cr.age) / 0.15f : 1.0f;
+            Matrix m = MatrixMultiply(MatrixMultiply(MatrixMultiply(MatrixScale(cr.w * melt, cr.h * grow, cr.w * melt), MatrixRotateY(cr.ry)), MatrixRotateXYZ({ cr.tx, 0, cr.tz })), MatrixTranslate(cr.p.x, cr.p.y, cr.p.z));
+            Part(crystalM, m, { 110, 180, 250, 170 }, 0.6f);
+            Matrix core = MatrixMultiply(MatrixMultiply(MatrixMultiply(MatrixScale(cr.w * 0.4f * melt, cr.h * grow * 0.85f, cr.w * 0.4f * melt), MatrixRotateY(cr.ry)), MatrixRotateXYZ({ cr.tx, 0, cr.tz })), MatrixTranslate(cr.p.x, cr.p.y, cr.p.z));
+            Part(crystalM, core, { 170, 225, 255, 255 }, 1.3f);
+            glows.push_back({ { cr.p.x, cr.p.y + cr.h * 0.4f * grow, cr.p.z }, cr.w * 2.2f + cr.h * 0.15f, { 90, 170, 255, (unsigned char)(18 * melt) } });   // cold inner light
+            Vector3 tip = Vector3Transform({ 0, 1, 0 }, m);
+            float glint = std::pow(std::max(0.0f, std::sin(g.time * 3 + cr.ry * 5)), 12.0f);
+            glows.push_back({ tip, 0.1f + 0.2f * glint, { 230, 245, 255, (unsigned char)(80 + 170 * glint) } });
+        }
+        crystals.erase(std::remove_if(crystals.begin(), crystals.end(), [](const Crystal& cr) { return cr.age >= cr.life; }), crystals.end());
+        for (auto& nv : novas) {                              // blizzard: snow falls over the area for a few seconds
+            nv.age += fdt;
+            if (nv.age < 3.5f) {
+                int n = (int)(fdt * 70 * (1 - nv.age / 3.5f)) + (FR(0, 1) < 0.5f ? 1 : 0);
+                for (int i = 0; i < n; ++i)
+                    SpawnFlame({ nv.p.x + FR(-nv.r - 1.5f, nv.r + 1.5f), nv.p.y + FR(3.0f, 5.0f), FR(ZB, ZF + 1.0f) }, { FR(-0.2f, 0.2f), FR(-0.9f, -0.5f), FR(-0.1f, 0.1f) }, FR(3.0f, 4.5f), FR(0.04f, 0.08f), 8, { 245, 250, 255, 255 });
+            }
+        }
+        novas.erase(std::remove_if(novas.begin(), novas.end(), [](const Scorch& nv) { return nv.age > 3.6f; }), novas.end());
+        for (auto& fr : frosts) fr.age += fdt;
+        frosts.erase(std::remove_if(frosts.begin(), frosts.end(), [](const Scorch& fr) { return fr.age > 7.0f; }), frosts.end());
+        frostFlash = std::max(0.0f, frostFlash - fdt * 0.8f);
+        if (g.pl.castSpell == SP_FROST && g.pl.castT > 0.28f) {  // gathering frost overhead: orbiting sparkles, a bright charge, inward-spiralling dust
+            float k = (0.5f - g.pl.castT) / 0.22f;
+            Vector3 hp = W(g.pl.box.x + g.pl.box.w / 2, g.pl.box.y - 8, 0.25f);
+            glows.push_back({ hp, 0.25f + 0.45f * k, { 160, 220, 255, (unsigned char)(120 + 120 * k) } });
+            glows.push_back({ hp, 0.12f + 0.15f * k, { 240, 250, 255, 255 } });
+            for (int i = 0; i < 6; ++i) {
+                float a = g.time * 9 + i * 1.047f, rr = 0.55f * (1 - k * 0.6f);
+                glows.push_back({ { hp.x + std::cos(a) * rr, hp.y + std::sin(a) * rr * 0.6f, hp.z + std::sin(a) * 0.2f }, 0.07f, { 200, 235, 255, 220 } });
+            }
+            if (FR(0, 1) < fdt * 60) { float a = FR(0, 6.28f); Vector3 q = { hp.x + std::cos(a) * 0.8f, hp.y + std::sin(a) * 0.6f, hp.z }; SpawnFlame(q, Vector3Scale(Vector3Subtract(hp, q), 3.0f), 0.3f, 0.05f, 7, { 210, 240, 255, 255 }); }
+        }
+        for (const auto& e : g.enemies) {                     // status effects on wolves
+            Vector3 ctr = W(e.box.x + e.box.w / 2, e.box.y + e.box.h / 2, 0);
+            float w = e.box.w / world::TILE, h = e.box.h / world::TILE;
+            if (e.freezeT > 0) {                              // encased in a block of ice with crystals
+                float pulse = e.freezeT < 0.4f ? 0.5f + 0.5f * std::sin(g.time * 40) : 1.0f;
+                Part(cube, Box({ w * 1.35f, h * 1.45f, 0.75f }, Vector3Add(ctr, { 0, 0.04f, 0 })), { 175, 225, 255, (unsigned char)(120 * pulse) }, 0.6f);
+                for (int i = 0; i < 5; ++i) {
+                    Vector3 b0 = { ctr.x + (H(i, 61) - 0.5f) * w * 1.2f, ctr.y + h * 0.6f, ctr.z + (H(i, 62) - 0.5f) * 0.5f };
+                    Seg(b0, { b0.x + (H(i, 63) - 0.5f) * 0.2f, b0.y + 0.18f + 0.2f * H(i, 64), b0.z }, 0.06f, { 215, 245, 255, 230 }, 1.2f);
+                }
+                glows.push_back({ ctr, 0.8f, { 120, 200, 255, 60 } });
+                if (FR(0, 1) < fdt * 2.5f) SpawnFlame(W(e.facing > 0 ? e.box.x + e.box.w : e.box.x, e.box.y + e.box.h * 0.35f, 0.1f), { e.facing * FR(0.2f, 0.4f), FR(0.15f, 0.3f), 0 }, FR(0.8f, 1.2f), FR(0.1f, 0.16f), 5, { 235, 245, 255, 255 });   // frosty breath
+            } else if (e.slowT > 0) {
+                glows.push_back({ Vector3Add(ctr, { 0, -h * 0.4f, 0 }), 0.45f, { 120, 200, 255, 50 } });
+            }
+            if (e.rootT > 0) {                                // roots coil up the legs and body; a green rune ring glows underneath
+                float ft = e.box.y + e.box.h, grow = std::min(1.0f, e.rootT * 2);
+                for (int i = 0; i < 6; ++i) {
+                    float px = e.box.x + (i + 0.5f) * e.box.w / 6;
+                    Vector3 prev = W(px, ft + 3, (i % 2 ? 0.3f : -0.3f));
+                    float hh = h * (1.1f + 0.6f * H(i, 72)) * grow;
+                    float groundY = prev.y;
+                    for (int s2 = 1; s2 <= 10; ++s2) {
+                        float u = s2 / 10.0f, a = i * 1.3f + u * 5.0f;
+                        Vector3 q = { W(px, 0, 0).x + 0.09f * std::sin(a), groundY + hh * u, 0.34f * std::cos(a) };
+                        Cap(prev, q, 0.09f * (1.0f - 0.6f * u), Mix(Color{ 70, 50, 34, 255 }, Color{ 92, 118, 50, 255 }, u * u), 0);
+                        prev = q;
+                    }
+                }
+                Vector3 fp = W(e.box.x + e.box.w / 2, ft, 0);
+                float pulse = 0.6f + 0.4f * std::sin(g.time * 6);
+                Part(ring, MatrixMultiply(MatrixMultiply(MatrixScale(w * 0.9f, w * 0.4f, 0.4f), MatrixRotateX(PI / 2)), MatrixTranslate(fp.x, fp.y + 0.04f, fp.z)), { 120, 240, 90, (unsigned char)(160 * pulse) }, 1.5f);
+                glows.push_back({ Vector3Add(fp, { 0, 0.2f, 0 }), w * 0.9f, { 110, 230, 80, (unsigned char)(50 * pulse) } });
+                if (FR(0, 1) < fdt * 10) SpawnFlame(Vector3Add(fp, { FR(-w / 2, w / 2), 0.1f, FR(-0.3f, 0.3f) }), { 0, FR(0.4f, 0.9f), 0 }, FR(0.8f, 1.3f), FR(0.05f, 0.08f), 7, { 150, 240, 110, 255 });
+            }
+            if (e.burnT > 0) glows.push_back({ ctr, 0.9f, { 255, 120, 30, 55 } });
+        }
+        for (const auto& sc : g.scrolls) {                    // spell scroll: parchment roll with wooden ends, spinning, in a coloured halo
+            Color c = SPELLS[sc.spell].col;
+            float bob = sc.vel.y == 0 ? 0.08f * std::sin(g.time * 2.5f + sc.pos.x) : 0;
+            Vector3 p = Vector3Add(W(sc.pos.x, sc.pos.y, 0.2f), { 0, 0.15f + bob, 0 });
+            Matrix spin = MatrixMultiply(MatrixRotateZ(0.25f), MatrixRotateY(g.time * 1.6f));
+            auto At = [&](Vector3 sz, Vector3 off) { return MatrixMultiply(MatrixMultiply(MatrixScale(sz.x, sz.y, sz.z), MatrixTranslate(off.x, off.y, off.z)), MatrixMultiply(spin, MatrixTranslate(p.x, p.y, p.z))); };
+            Part(sphere, At({ 0.42f, 0.13f, 0.13f }, { 0, 0, 0 }), { 236, 220, 180, 255 }, 0.3f);
+            Part(sphere, At({ 0.06f, 0.17f, 0.17f }, { -0.22f, 0, 0 }), { 96, 62, 36, 255 }, 0);
+            Part(sphere, At({ 0.06f, 0.17f, 0.17f }, { 0.22f, 0, 0 }), { 96, 62, 36, 255 }, 0);
+            Part(cube, At({ 0.05f, 0.14f, 0.14f }, { 0, 0, 0 }), c, 1.5f);
+            glows.push_back({ p, 0.75f, { c.r, c.g, c.b, 90 } });
+            for (int i = 0; i < 3; ++i) {                     // sparkles rising
+                float u = std::fmod(g.time * 0.7f + i / 3.0f, 1.0f);
+                glows.push_back({ Vector3Add(p, { std::sin(i * 2.1f + g.time) * 0.25f, -0.2f + u * 0.9f, 0.1f }), 0.12f, { c.r, c.g, c.b, (unsigned char)(120 * (1 - u)) } });
+            }
+        }
+        for (size_t i = 0; i < g.lvl.climbs.size() && i < g.cacheOpen.size(); ++i) {   // treetop treasure: golden acorn in the nest + beacon
+            if (g.cacheOpen[i]) continue;
+            Vector3 c = W(g.lvl.climbs[i].cache.x, g.lvl.climbs[i].cache.y, -0.45f);
+            if (std::fabs(c.x - cam.target.x) > 26) continue;
+            float bob = 0.06f * std::sin(g.time * 2.2f);
+            Vector3 a = { c.x, c.y + 0.42f + bob, c.z };
+            Matrix spin = MatrixRotateY(g.time * 1.3f);
+            Part(sphere, MatrixMultiply(MatrixMultiply(MatrixScale(0.26f, 0.32f, 0.26f), spin), MatrixTranslate(a.x, a.y, a.z)), { 255, 196, 70, 255 }, 1.3f);
+            Part(sphere, MatrixMultiply(MatrixMultiply(MatrixScale(0.3f, 0.13f, 0.3f), spin), MatrixTranslate(a.x, a.y + 0.14f, a.z)), { 120, 82, 44, 255 }, 0.0f);
+            Part(cube, MatrixMultiply(MatrixMultiply(MatrixScale(0.03f, 0.1f, 0.03f), spin), MatrixTranslate(a.x, a.y + 0.25f, a.z)), { 90, 60, 34, 255 }, 0.0f);
+            glows.push_back({ a, 0.8f, { 255, 210, 90, 110 } });
+            for (int k = 1; k <= 7; ++k)                                       // soft light column you can see from the ground
+                glows.push_back({ { a.x, a.y + k * 0.75f, a.z }, 0.5f + 0.05f * k, { 255, 220, 120, (unsigned char)(48 - 5 * k) } });
+            if (FR(0, 1) < fdt * 6) glows.push_back({ { a.x + FR(-0.4f, 0.4f), a.y + FR(0, 1.0f), a.z }, 0.1f, { 255, 240, 160, 160 } });
+        }
+        for (size_t i = 0; i < g.aimArc.size(); i += 2) {    // bow trajectory preview: dotted arc, gold at full charge
+            float u = (float)i / std::max<size_t>(1, g.aimArc.size());
+            bool full = g.pl.charge >= 0.98f;
+            Color c = full ? Color{ 255, 210, 90, (unsigned char)(255 * (1 - u * 0.7f)) } : Color{ 230, 240, 255, (unsigned char)(220 * (1 - u * 0.7f)) };
+            glows.push_back({ W(g.aimArc[i].x, g.aimArc[i].y, 0.2f), full ? 0.12f : 0.09f, c });
+        }
+        if (g.pl.drawing && g.pl.charge > 0) {               // charge glow at the drawing hand
+            Vector3 hp = W(g.pl.box.x + g.pl.box.w / 2 + g.pl.facing * 10.0f, g.pl.box.y + 12, 0.35f);
+            float k = g.pl.charge;
+            glows.push_back({ hp, 0.15f + 0.35f * k, { 255, (unsigned char)(220 - 30 * k), (unsigned char)(160 - 100 * k), (unsigned char)(60 + 140 * k) } });
+            if (k >= 0.98f && FR(0, 1) < fdt * 30) SpawnFlame(hp, { FR(-0.6f, 0.6f), FR(0.2f, 1.0f), FR(-0.4f, 0.4f) }, FR(0.2f, 0.4f), 0.04f, 2);
+        }
+        for (const auto& a : g.arrows)                        // charged arrows leave a glowing streak
+            if (!a.stuck && a.charge > 0.3f) glows.push_back({ W(a.pos.x, a.pos.y, 0.2f), 0.18f + 0.2f * a.charge, { 255, 220, 150, (unsigned char)(140 * a.charge) } });
+        if (g.pl.castT > 0 && g.pl.castSpell >= 0) {          // casting flare at the hand
+            Color c = SPELLS[g.pl.castSpell].col;
+            float k = g.pl.castT / 0.3f;
+            Vector3 hp = W(g.pl.box.x + g.pl.box.w / 2 + g.pl.facing * 16.0f, g.pl.box.y + 14, 0.3f);
+            glows.push_back({ hp, 0.7f * k, { c.r, c.g, c.b, (unsigned char)(160 * k) } });
         }
     }
     if (night > 0.2f)                                     // shelf fungus glows faintly at night
         for (const auto& pg : platformGlows)
             if (std::fabs(pg.x - cam.target.x) < 20) glows.push_back({ pg, 0.5f, { 120, 230, 220, (unsigned char)(30 * night + 10 * std::sin(g.time * 2 + pg.x)) } });
-    // ambient motes: dust by day, fireflies at dusk/night
+    // ambient: fireflies at night / sunlit dust by day, pollen and seeds, ground mist, falling leaves
     Vector3 c = cam.target;
-    Color mc = night > 0.3f ? Color{ 200, 255, 120, 255 } : Color{ 255, 245, 210, 255 };
-    for (auto& m : motes) {
-        m.phase += frameDt;
+    const float wndA = Wind(g.time), ft = std::min(frameDt, 1.0f / 30);
+    for (size_t i = 0; i < motes.size(); ++i) {
+        Mote& m = motes[i];
+        m.phase += ft;
         if (m.p.x < c.x - 14 || m.p.x > c.x + 14 || m.p.y < c.y - 8 || m.p.y > c.y + 9) {
-            int s = (int)(m.phase * 1000);
-            m.p = { c.x - 13 + 26 * H(s, 1), c.y - 6 + 14 * H(s, 2), -6 + 8 * H(s, 3) };
+            int s2 = (int)(m.phase * 1000);
+            m.p = { c.x - 13 + 26 * H(s2, 1), c.y - 6 + 14 * H(s2, 2), -6 + 8 * H(s2, 3) };
         }
-        m.p.x += std::sin(m.phase * 0.7f) * frameDt * 0.4f;
-        m.p.y += std::cos(m.phase * 0.9f) * frameDt * 0.3f;
-        float tw = 0.5f + 0.5f * std::sin(m.phase * 3);
-        Part(sphere, Box({ 0.05f, 0.05f, 0.05f }, m.p), mc, (night > 0.3f ? 1.4f : 0.9f) * (0.4f + tw));
-        if (night > 0.3f && tw > 0.7f) glows.push_back({ m.p, 0.12f, { 200, 255, 120, 45 } });
+        m.p.x += (std::sin(m.phase * 0.7f + i) * 0.4f + std::sin(m.phase * 2.3f + i * 3) * 0.25f) * ft;
+        m.p.y += std::cos(m.phase * 0.9f + i) * ft * 0.3f;
+        if (night > 0.3f) {                                   // fireflies: wander and blink
+            float b = std::pow(std::max(0.0f, std::sin(m.phase * 1.7f + i * 2.1f)), 8.0f);
+            glows.push_back({ m.p, 0.22f, { 200, 255, 110, (unsigned char)(20 + 170 * b) } });
+            glows.push_back({ m.p, 0.05f, { 240, 255, 200, (unsigned char)(60 + 195 * b) } });
+        } else glows.push_back({ m.p, 0.05f, { 255, 245, 215, (unsigned char)(25 + 25 * std::sin(m.phase * 3)) } });   // dust specks in the light
     }
-
-    // falling leaves
-    if (leaves.empty())
-        for (int i = 0; i < 40; ++i) {
-            const Color lc[4] = { { 196, 120, 48, 255 }, { 210, 168, 60, 255 }, { 120, 150, 60, 255 }, { 170, 80, 40, 255 } };
-            leaves.push_back({ { c.x - 13 + 26 * H(i, 201), c.y - 6 + 14 * H(i, 202), -5 + 9 * H(i, 203) }, H(i, 204) * 10, lc[i % 4] });
+    if (pollen.empty())
+        for (int i = 0; i < 110; ++i) pollen.push_back({ { c.x - 15 + 30 * H(i, 301), c.y - 6 + 13 * H(i, 302), -6 + 9 * H(i, 303) }, { 0, 0, 0 }, H(i, 304) * 6.28f });
+    for (size_t i = 0; i < pollen.size(); ++i) {              // pollen and dandelion seeds riding the breeze
+        Amb& a = pollen[i];
+        a.ph += ft;
+        a.v.x += (wndA * 0.5f - a.v.x) * ft * 0.8f + std::sin(a.ph * 1.3f + i) * 0.15f * ft;
+        a.v.y = 0.05f * std::sin(a.ph * 0.8f + i) - 0.03f;
+        a.p = Vector3Add(a.p, Vector3Scale(a.v, ft));
+        if (a.p.x > c.x + 16 || a.p.x < c.x - 16 || a.p.y < c.y - 7 || a.p.y > c.y + 8) {
+            int s2 = (int)(a.ph * 777) + (int)i;
+            a.p = { a.p.x > c.x + 16 ? c.x - 15.5f : a.p.x < c.x - 16 ? c.x + 15.5f : c.x - 15 + 30 * H(s2, 1), c.y - 6 + 13 * H(s2, 2), -6 + 9 * H(s2, 3) };
         }
-    for (size_t i = 0; i < leaves.size(); ++i) {
-        Leaf& l = leaves[i];
-        l.ph += frameDt;
-        l.p.y -= (0.35f + 0.25f * H((int)i, 205)) * frameDt;
-        l.p.x += (std::sin(l.ph * 1.3f + i) * 0.7f + 0.25f) * frameDt;
-        if (l.p.y < c.y - 7 || std::fabs(l.p.x - c.x) > 15) {
-            int s = (int)(l.ph * 997) + (int)i;
-            l.p = { c.x - 13 + 26 * H(s, 1), c.y + 7, -5 + 9 * H(s, 3) };
-        }
-        Matrix m = MatrixMultiply(MatrixMultiply(MatrixMultiply(MatrixScale(0.13f, 0.012f, 0.08f), MatrixRotateX(l.ph * 2.1f)), MatrixRotateZ(l.ph * 1.4f)), MatrixTranslate(l.p.x, l.p.y, l.p.z));
-        Part(cube, m, l.c);
+    }
+    if (mist.empty())
+        for (int i = 0; i < 28; ++i) mist.push_back({ { c.x - 16 + 32 * H(i, 311), 0, -3.5f + 4.5f * H(i, 312) }, { 0, 0, 0 }, H(i, 313) * 6.28f });
+    for (size_t i = 0; i < mist.size(); ++i) {                // low mist drifting over the ground
+        Amb& a = mist[i];
+        a.ph += ft;
+        a.p.x += (0.15f + wndA * 0.25f) * ft;
+        if (a.p.x > c.x + 17) a.p.x = c.x - 17;
+        if (a.p.x < c.x - 17) a.p.x = c.x + 17;
+        float gy = GroundAt(g, a.p.x, a.p.z);
+        a.p.y = (gy > -50 ? gy : c.y - 3) + 0.35f + 0.25f * std::sin(a.ph * 0.4f + i);
+    }
+    // falling leaves: textured, fluttering and tumbling, pushed by gusts, settle on the ground and fade
+    auto Respawn = [&](LeafP& l, int i, bool anywhere) {
+        const Color lc[6] = { { 206, 120, 44, 255 }, { 226, 176, 60, 255 }, { 128, 156, 62, 255 }, { 176, 74, 38, 255 }, { 236, 206, 90, 255 }, { 150, 100, 52, 255 } };
+        int s2 = (int)(g.time * 977) + i * 31;
+        l.p = { c.x - 16 + 32 * H(s2, 1), anywhere ? c.y - 6 + 15 * H(s2, 2) : c.y + 8.5f + 2 * H(s2, 2), -6.5f + 9.5f * H(s2, 3) };
+        l.v = { 0, -0.5f, 0 }; l.ang = { H(s2, 4) * 6.28f, H(s2, 5) * 6.28f, H(s2, 6) * 6.28f };
+        l.spin = { 1.5f + 3.0f * H(s2, 7), 0.8f + 2.0f * H(s2, 8), 1.0f + 2.5f * H(s2, 9) };
+        l.c = lc[(int)(H(s2, 10) * 6) % 6]; l.size = 0.09f + 0.07f * H(s2, 11); l.phase = H(s2, 12) * 6.28f; l.down = false; l.settle = 0;
+    };
+    if (fall.empty()) { fall.resize(150); for (int i = 0; i < 150; ++i) Respawn(fall[i], i, true); }
+    for (size_t i = 0; i < fall.size(); ++i) {
+        LeafP& l = fall[i];
+        if (l.down) { l.settle += ft; if (l.settle > 8 || std::fabs(l.p.x - c.x) > 18) Respawn(l, (int)i, false); continue; }
+        l.phase += ft;
+        float flutter = std::sin(l.phase * 2.4f);                 // side-to-side pendulum glide with a sinking swoop
+        l.v.x += ((wndA * 0.9f + flutter * 0.7f) - l.v.x) * ft * 2.5f;
+        l.v.y += ((-0.45f - 0.35f * std::fabs(std::cos(l.phase * 2.4f))) - l.v.y) * ft * 3.0f;
+        l.v.z = std::cos(l.phase * 1.3f + i) * 0.25f;
+        l.p = Vector3Add(l.p, Vector3Scale(l.v, ft));
+        l.ang = Vector3Add(l.ang, Vector3Scale(l.spin, ft * (0.6f + 0.6f * std::fabs(flutter) + wndA * 0.3f)));
+        float gy = GroundAt(g, l.p.x, l.p.z);
+        if (gy > -50 && l.p.y <= gy + 0.02f) { l.down = true; l.p.y = gy + 0.012f + 0.002f * (i % 5); l.ang = { PI / 2, l.ang.y, 0 }; }
+        else if (l.p.y < c.y - 8 || std::fabs(l.p.x - c.x) > 18) Respawn(l, (int)i, false);
     }
     // butterflies by day
     if (night < 0.5f && g.state != State::Title)
@@ -1315,20 +2146,123 @@ void Renderer::DrawFx(const Game& g) {
     rlDisableDepthMask();
     for (const auto& pt : pits) {
         if (pt.x1 < c.x - 16 || pt.x0 > c.x + 16) continue;
-        for (int l = 0; l < 3; ++l) {
-            float y = pt.y - 1.6f - 1.8f * l + 0.15f * std::sin(g.time * 0.7f + l);
-            unsigned char a = (unsigned char)(34 - l * 8);
-            Color mc = { (unsigned char)(fogCol.x * 255), (unsigned char)(fogCol.y * 255), (unsigned char)(fogCol.z * 255), a };
-            Part(cube, Box({ pt.x1 - pt.x0 + 0.4f, 0.04f, ZF - ZB + 0.6f }, { (pt.x0 + pt.x1) / 2, y, (ZF + ZB) / 2 }), mc, 1.0f);
+        for (int l = 0; l < 10; ++l) {                    // soft drifting fog puffs that thicken with depth
+            float u = H((int)(pt.x0 * 10), l, 160);
+            float y = pt.y - 1.4f - 4.5f * H((int)(pt.x0 * 10), l, 161) + 0.15f * std::sin(g.time * 0.6f + l);
+            float x = pt.x0 + (pt.x1 - pt.x0) * u + 0.25f * std::sin(g.time * 0.3f + l * 1.7f);
+            float z = ZB + 0.8f + (ZF - ZB - 1.0f) * H((int)(pt.x0 * 10), l, 162);
+            unsigned char a = (unsigned char)(26 + 30 * std::min(1.0f, (pt.y - y) / 5.0f));
+            Color mc = { (unsigned char)(fogCol.x * 230), (unsigned char)(fogCol.y * 230), (unsigned char)(fogCol.z * 230), a };
+            DrawBillboard(cam, fireTex, { x, y, z }, 1.6f + 1.2f * H((int)(pt.x0 * 10), l, 163), mc);
         }
     }
     rlEnableDepthMask();
 
-    // additive pass: glows + slash trails (already queued in the batch)
+    // smoke (alpha blended, darkens what is behind it)
     rlDrawRenderBatchActive();
     rlDisableDepthMask();
+    rlDisableBackfaceCulling();
+    auto Flat = [&](Texture2D tex, Vector3 ctr, Vector3 ax, Vector3 ay, Color col) {   // textured quad spanned by two axes
+        rlSetTexture(tex.id);
+        rlBegin(RL_QUADS);
+        rlColor4ub(col.r, col.g, col.b, col.a);
+        rlTexCoord2f(0, 0); rlVertex3f(ctr.x - ax.x - ay.x, ctr.y - ax.y - ay.y, ctr.z - ax.z - ay.z);
+        rlTexCoord2f(0, 1); rlVertex3f(ctr.x - ax.x + ay.x, ctr.y - ax.y + ay.y, ctr.z - ax.z + ay.z);
+        rlTexCoord2f(1, 1); rlVertex3f(ctr.x + ax.x + ay.x, ctr.y + ax.y + ay.y, ctr.z + ax.z + ay.z);
+        rlTexCoord2f(1, 0); rlVertex3f(ctr.x + ax.x - ay.x, ctr.y + ax.y - ay.y, ctr.z + ax.z - ay.z);
+        rlEnd();
+        rlSetTexture(0);
+    };
+    for (const auto& fr : frosts) {                      // frost on the grass, melting away
+        unsigned char a = (unsigned char)(170 * std::min(1.0f, fr.age * 6) * std::min(1.0f, (7 - fr.age) / 3));
+        Flat(fireTex, fr.p, { fr.r, 0, 0 }, { 0, 0, fr.r * 0.7f }, { 225, 240, 255, a });
+    }
+    for (const auto& sc : scorches) {                    // scorch marks on the ground, fading over 30 s
+        unsigned char a = (unsigned char)(180 * std::min(1.0f, (30 - sc.age) / 8));
+        Flat(fireTex, sc.p, { sc.r, 0, 0 }, { 0, 0, sc.r * 0.7f }, { 22, 16, 12, a });
+    }
+    const float dayK = 1.0f - night;
+    for (const auto& m : mist) {
+        unsigned char a = (unsigned char)(14 + 22 * night);
+        DrawBillboard(cam, fireTex, m.p, 3.2f + 1.2f * std::sin(m.ph * 0.3f), { (unsigned char)(fogCol.x * 255), (unsigned char)(fogCol.y * 255), (unsigned char)(fogCol.z * 255), a });
+    }
+    for (const auto& a : pollen)
+        DrawBillboard(cam, glowTex, a.p, 0.07f + 0.03f * std::sin(a.ph * 4), { 255, 255, 240, (unsigned char)(60 + 120 * dayK) });
+    for (const auto& q : g.parts) {                      // gameplay bursts as soft glowing puffs
+        float life = std::clamp(q.life / q.maxLife, 0.0f, 1.0f);
+        Vector3 p = W(q.pos.x, q.pos.y, (H((int)(q.maxLife * 1000), 3) - 0.5f) * 0.8f);
+        Color col = q.col; col.a = (unsigned char)(230 * life);
+        DrawBillboard(cam, glowTex, p, q.size / world::TILE * 4.0f * (0.6f + 0.4f * life), col);
+    }
+    for (const auto& q : fire) {
+        float t = q.age / q.life;
+        if (q.type == 1) {
+            float sz = q.size * (0.6f + 1.8f * t);
+            unsigned char a = (unsigned char)(170 * std::min(1.0f, t * 6) * std::pow(1 - t, 1.3f));
+            unsigned char gcol = (unsigned char)(48 + 50 * t);                       // sooty near the fire, paler as it spreads
+            DrawBillboard(cam, fireTex, q.p, sz, { gcol, (unsigned char)(gcol - 4), (unsigned char)(gcol - 8), a });
+        } else if (q.type == 5) {
+            Color c5 = q.c; c5.a = (unsigned char)(120 * std::min(1.0f, t * 6) * (1 - t));
+            DrawBillboard(cam, fireTex, q.p, q.size * (1.0f + 1.3f * t), c5);
+        } else if (q.type == 6) {
+            Color c6 = q.c; c6.a = (unsigned char)(235 * (1 - t * t * t));
+            DrawBillboard(cam, glowTex, q.p, q.size * 1.6f, c6);
+        } else if (q.type == 8) {
+            DrawBillboard(cam, glowTex, q.p, q.size * 1.8f, { 250, 252, 255, (unsigned char)(230 * std::min(1.0f, (q.life - q.age) * 2)) });
+        } else if (q.type == 7) {
+            Color c7 = q.c; c7.a = (unsigned char)(200 * std::min(1.0f, t * 5) * (1 - t));
+            DrawBillboard(cam, glowTex, q.p, q.size * (1.4f - 0.6f * t), c7);
+        }
+    }
+    for (const auto& l : fall) {                         // leaves: lit by how much they face the sun, glow when backlit
+        Matrix r = MatrixRotateXYZ(l.ang);
+        Vector3 ax = Vector3Transform({ l.size, 0, 0 }, r), ay = Vector3Transform({ 0, l.size * 0.55f, 0 }, r), n = Vector3Transform({ 0, 0, 1 }, r);
+        float facing = Vector3DotProduct(n, Vector3Negate(sunDir));
+        float lit = (0.5f + 0.5f * std::fabs(facing)) * (0.45f + 0.55f * dayK);
+        Color col = Shade(l.c, lit * 1.1f);
+        col.a = l.down ? (unsigned char)(255 * std::clamp((8 - l.settle) / 2, 0.0f, 1.0f)) : 255;
+        Flat(leafOneTex, l.p, ax, ay, col);
+    }
+    rlDrawRenderBatchActive();
+    rlEnableBackfaceCulling();
+
+    // additive pass: fire, glows + slash trails (already queued in the batch)
     BeginBlendMode(BLEND_ADDITIVE);
     rlDrawRenderBatchActive();
+    {                                                    // Frost Nova rune circle: grows under the caster during the wind-up, flashes on release
+        rlDisableBackfaceCulling();
+        auto Rune = [&](Vector3 c, float r, float rot, Color col) {
+            const float zs = std::min(0.75f, 0.95f / std::max(r, 0.01f));     // flattened in depth so it stays on the walkway
+            Flat(runeTex, { c.x, c.y + 0.03f, c.z - 0.1f }, { std::cos(rot) * r, 0, std::sin(rot) * r * zs }, { -std::sin(rot) * r, 0, std::cos(rot) * r * zs }, col);
+        };
+        if (g.pl.castSpell == SP_FROST && g.pl.castT > 0.28f) {
+            float k = (0.5f - g.pl.castT) / 0.22f;
+            Rune(W(g.pl.box.x + g.pl.box.w / 2, g.pl.box.y + g.pl.box.h, 0), 0.5f + 0.9f * k, g.time * 1.5f, { 140, 210, 255, (unsigned char)(120 + 100 * k) });
+        }
+        for (const auto& nv : novas)
+            if (nv.age < 1.4f) { Color rc = { 150, 220, 255, (unsigned char)(255 * (1 - nv.age / 1.4f)) }; Rune(nv.p, nv.r * (1.0f + 0.12f * nv.age), g.time * 0.8f, rc); Rune(nv.p, nv.r * (1.0f + 0.12f * nv.age), g.time * 0.8f, rc); }
+        rlDrawRenderBatchActive();
+        rlEnableBackfaceCulling();
+    }
+    for (const auto& q : fire) {                         // flame colour ramp: white-hot -> yellow -> orange -> deep red, fading
+        if (q.type == 1) continue;
+        float t = q.age / q.life;
+        if (q.type == 2) { DrawBillboard(cam, glowTex, q.p, q.size * 2.2f, { 255, 220, 140, (unsigned char)(255 * (1 - t)) }); continue; }
+        if (q.type == 3) {                               // embers flicker and cool from yellow to deep red
+            float fl = 0.7f + 0.3f * std::sin(q.age * 40 + q.rot * 10);
+            DrawBillboard(cam, glowTex, q.p, q.size * 2.0f, { 255, (unsigned char)(200 - 130 * t), (unsigned char)(80 - 60 * t), (unsigned char)(255 * (1 - t) * fl) });
+            continue;
+        }
+        if (q.type > 3) continue;
+        Color c;
+        auto L3 = [](Color a, Color b, float u) { return Color{ (unsigned char)(a.r + (b.r - a.r) * u), (unsigned char)(a.g + (b.g - a.g) * u), (unsigned char)(a.b + (b.b - a.b) * u), 255 }; };
+        if (t < 0.08f) c = L3({ 255, 236, 190, 255 }, { 255, 180, 70, 255 }, t / 0.08f);
+        else if (t < 0.4f) c = L3({ 255, 180, 70, 255 }, { 255, 100, 22, 255 }, (t - 0.08f) / 0.32f);
+        else c = L3({ 255, 100, 22, 255 }, { 120, 24, 6, 255 }, (t - 0.4f) / 0.6f);
+        c.a = (unsigned char)(140 * std::pow(1 - t, 1.4f));
+        float sz = q.size * (0.75f + 0.5f * std::sin(t * 3.1416f));
+        DrawBillboard(cam, fireTex, q.p, sz, c);
+    }
     for (const auto& gl : glows) {                       // soft camera-facing halos (no visible sphere edges)
         Color c = gl.c;
         c.a = (unsigned char)std::min(255, c.a * 2);
@@ -1345,9 +2279,22 @@ void Renderer::DrawFx(const Game& g) {
 void Renderer::DrawHudWorld(const Game& g, float s, float offX, float offY) {
     if (g.state == State::Title) return;
     auto ToHud = [&](Vector3 p) {
-        Vector2 v = GetWorldToScreenEx(p, cam, sceneW, sceneH);
+        Vector2 v = GetWorldToScreenEx(p, cam, GetRenderWidth(), GetRenderHeight());
         return Vector2{ (v.x - offX) / s, (v.y - offY) / s };
     };
+    for (const auto& e : g.enemies) {                    // auto-aim target: corner brackets (gold = locked with Tab)
+        if (e.uid != g.curTarget || !e.alive) continue;
+        Vector2 a = ToHud(W(e.box.x - 4, e.box.y - 4, 0)), b = ToHud(W(e.box.x + e.box.w + 4, e.box.y + e.box.h + 4, 0));
+        float x0 = std::min(a.x, b.x), x1 = std::max(a.x, b.x), y0 = std::min(a.y, b.y), y1 = std::max(a.y, b.y);
+        float k = 4 + 1.5f * std::sin(g.time * 8);
+        x0 -= k * 0.3f; x1 += k * 0.3f; y0 -= k * 0.3f; y1 += k * 0.3f;
+        Color c = g.lockUid == e.uid ? Color{ 255, 210, 80, 230 } : Color{ 240, 240, 240, 170 };
+        float L = 5;
+        DrawLineEx({ x0, y0 }, { x0 + L, y0 }, 1.2f, c); DrawLineEx({ x0, y0 }, { x0, y0 + L }, 1.2f, c);
+        DrawLineEx({ x1, y0 }, { x1 - L, y0 }, 1.2f, c); DrawLineEx({ x1, y0 }, { x1, y0 + L }, 1.2f, c);
+        DrawLineEx({ x0, y1 }, { x0 + L, y1 }, 1.2f, c); DrawLineEx({ x0, y1 }, { x0, y1 - L }, 1.2f, c);
+        DrawLineEx({ x1, y1 }, { x1 - L, y1 }, 1.2f, c); DrawLineEx({ x1, y1 }, { x1, y1 - L }, 1.2f, c);
+    }
     for (const auto& e : g.enemies) {
         if (e.hp >= e.maxHp) continue;
         Vector2 a = ToHud(W(e.box.x, e.box.y - 10, 0)), b = ToHud(W(e.box.x + e.box.w, e.box.y - 10, 0));
@@ -1369,13 +2316,20 @@ void Renderer::Draw(Game& g) {
     if (IsKeyPressed(KEY_F3)) useSprites = !useSprites;
     if (!built || g.lvl.seed != builtSeed || g.lvl.depth != builtDepth) Build(g);
     int sw = GetRenderWidth(), sh = GetRenderHeight();   // real framebuffer size (Windows display scaling)
-    if (sw != sceneW || sh != sceneH) {
+    if (IsKeyPressed(KEY_F5)) supersample = !supersample;
+    // supersampling: render the 3D scene at up to 2x and filter it down (smooth foliage and edges), capped near 4K internally
+    float ss = supersample ? std::clamp(3840.0f / std::max(sw, 1), 1.0f, 2.0f) : 1.0f;
+    int rw = (int)(sw * ss), rh = (int)(sh * ss);
+    if (rw != sceneW || rh != sceneH) {
         if (sceneW) UnloadScene();
-        LoadScene(sw, sh);
+        LoadScene(rw, rh);
     }
     const Player& p = g.pl;
     if (p.onGround) runPhase += std::fabs(p.vel.x) * frameDt * 0.055f;
     if (g.state != State::Title) UpdateCape(g);
+    if (IsKeyPressed(KEY_F4)) useHero = !useHero;
+    if (heroOk && useHero && g.state != State::Title) UpdateHero(g);
+    if (useHero) UpdateCreatures(g);
 
     SetupFrame(g);
 
@@ -1405,6 +2359,7 @@ void Renderer::Draw(Game& g) {
     DrawSky(g);
     rlSetClipPlanes(0.1, 600.0);
     BeginMode3D(cam);
+    Matrix camVP = MatrixMultiply(rlGetMatrixModelview(), rlGetMatrixProjection());
     rlEnableShader(lit.id);
     int slot = 10;
     rlActiveTextureSlot(slot);
@@ -1438,6 +2393,29 @@ void Renderer::Draw(Game& g) {
         U("focus", &focus, SHADER_UNIFORM_FLOAT); U("nearP", &nearP, SHADER_UNIFORM_FLOAT); U("farP", &farP, SHADER_UNIFORM_FLOAT);
         U("blurPx", &blurPx, SHADER_UNIFORM_FLOAT); U("sunUV", &sunScreen, SHADER_UNIFORM_VEC2);
         U("rayCol", &rc, SHADER_UNIFORM_VEC3); U("rayStrength", &rayStrength, SHADER_UNIFORM_FLOAT);
+        hazes.clear();
+        auto AddHaze = [&](Vector3 p, float r, float str) {
+            if (hazes.size() >= 6 || str <= 0.01f) return;
+            Vector2 a = GetWorldToScreenEx(p, cam, sceneW, sceneH), b = GetWorldToScreenEx(Vector3Add(p, { r, 0, 0 }), cam, sceneW, sceneH);
+            hazes.push_back({ a.x / sceneW, 1.0f - a.y / sceneH, std::max(0.01f, std::fabs(b.x - a.x) / sceneH), str });
+        };
+        if (g.state != State::Title) {
+            for (const auto& h2 : heat) AddHaze(Vector3Add(h2.p, { 0, 0.6f, 0 }), 1.8f, 1.0f - h2.age);
+            for (const auto& b : g.bolts) AddHaze(W(b.pos.x, b.pos.y - 6, 0.25f), 0.6f, 0.6f);
+            for (const auto& e : g.enemies) if (e.burnT > 0) AddHaze(W(e.box.x + e.box.w / 2, e.box.y - 4, 0), 0.6f, 0.4f);
+        }
+        if (IsKeyPressed(KEY_F6)) rtFx = !rtFx;
+        int rt = rtFx ? 1 : 0;
+        U("rtOn", &rt, SHADER_UNIFORM_INT);
+        float fa = frostFlash * frostFlash;
+        U("frostAmt", &fa, SHADER_UNIFORM_FLOAT);
+        SetShaderValueMatrix(post, GetShaderLocation(post, "VP"), camVP);
+        SetShaderValueMatrix(post, GetShaderLocation(post, "invVP"), MatrixInvert(camVP));
+        Vector3 sunL = Vector3Negate(sunDir), sc = V3(skyHor);
+        U("camPos", &cam.position, SHADER_UNIFORM_VEC3); U("sunL", &sunL, SHADER_UNIFORM_VEC3); U("skyC", &sc, SHADER_UNIFORM_VEC3);
+        int hn = (int)hazes.size(); float pt = g.time;
+        U("hazeN", &hn, SHADER_UNIFORM_INT); U("ptime", &pt, SHADER_UNIFORM_FLOAT);
+        if (hn) SetShaderValueV(post, GetShaderLocation(post, "haze"), hazes.data(), SHADER_UNIFORM_VEC4, hn);
         rlEnableShader(post.id);
         int dslot = 11;
         rlActiveTextureSlot(dslot);
@@ -1446,7 +2424,7 @@ void Renderer::Draw(Game& g) {
         rlActiveTextureSlot(0);
     }
     BeginShaderMode(post);
-    DrawTextureRec(scene.texture, { 0, 0, (float)sw, -(float)sh }, { 0, 0 }, WHITE);
+    DrawTexturePro(scene.texture, { 0, 0, (float)sceneW, -(float)sceneH }, { 0, 0, (float)sw, (float)sh }, { 0, 0 }, 0, WHITE);
     EndShaderMode();
     rlActiveTextureSlot(11);
     rlDisableTexture();
@@ -1495,3 +2473,5 @@ void Renderer::UnloadScene() {
 }
 
 #include "Player3D.inl"
+#include "Hero3D.inl"
+#include "Creature3D.inl"

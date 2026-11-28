@@ -4,7 +4,11 @@
 #include "raylib.h"
 #include <cstdint>
 #include <string>
+#include <cmath>
+#include <algorithm>
 #include <vector>
+#include <unordered_map>
+#include "Game.h"
 
 class Game;
 struct Enemy;
@@ -14,7 +18,9 @@ public:
     void Init();
     void Unload();
     void Draw(Game& g);          // renders a full frame (Begin/EndDrawing inside)
-    const char* shotPath = nullptr;   // if set, the next frame is saved to this file
+    const char* shotPath = nullptr;
+    bool rtFx = true;                 // F6: ambient occlusion, contact shadows, stream reflections   // if set, the next frame is saved to this file
+    float heroYawOff = 100;               // debug (--heroyaw): model yaw offset of the skinned hero
     // Renders the 3D characters into 256px pose-reference sprite sheets (+ .anim + per-animation strips)
     void BakePoseRefs(const Game& g, const char* outDir);
 
@@ -49,6 +55,7 @@ private:
     void DrawWorld(const Game& g);
     void DrawPlayer(const Game& g);
     void DrawWolf(const Game& g, const Enemy& e);
+    void DrawBird(const Game& g, const Enemy& e);
     void DrawFx(const Game& g);
     void DrawHudWorld(const Game& g, float hudScale, float offX, float offY);
     void Part(Model& m, const Matrix& t, Color c, float emissive = 0);
@@ -72,6 +79,37 @@ private:
     std::vector<Pit> pits;
     std::vector<Vector3> platformGlows;
     std::vector<Leaf> leaves;
+    std::vector<Model> crumbleModels;            // rotten climbing-tree branches (drawn per frame: shake, fall, regrow)
+    std::vector<Vector3> crumbleCenter;
+    // particle types: 0 flame, 1 smoke, 2 spark, 3 ember (bounces), 4 debris (lit chunk, bounces), 5 dust puff, 6 droplet/fur, 7 rising mote
+    struct FireP { Vector3 p, v; float age, life, size; int type; Color c{}; float rot = 0, spin = 0; };
+    std::vector<FireP> fire;
+    int lastFxId = 0;
+    uint32_t fireSeed = 12345;
+    float FR(float a, float b) { fireSeed = fireSeed * 1664525u + 1013904223u; return a + (b - a) * ((fireSeed >> 8) & 0xFFFF) / 65535.0f; }
+    void SpawnFlame(Vector3 p, Vector3 v, float life, float size, int type, Color c = { 0, 0, 0, 0 }) {
+        fire.push_back({ p, v, 0, life, size, type, c, FR(0, 6.28f), FR(-8, 8) });
+    }
+    struct LeafP { Vector3 p, v, ang, spin; Color c; float settle = 0, phase = 0, size = 0.12f; bool down = false; };
+    std::vector<LeafP> fall;                     // falling leaves
+    struct Scorch { Vector3 p; float r, age; };
+    std::vector<Scorch> scorches, heat;
+    std::vector<Vector4> hazes;                  // heat haze for the post pass: screen uv, radius, strength
+    struct Amb { Vector3 p, v; float ph; };
+    std::vector<Amb> pollen, mist;
+    int lastEventId = 0;
+    float lastStepPhase = 0;
+    Texture2D leafOneTex{};
+    struct Crystal { Vector3 p; float h, w, tx, tz, ry, age, life; };
+    std::vector<Crystal> crystals;               // Frost Nova ice spikes
+    std::vector<Scorch> frosts;                  // frost patches on the ground
+    std::vector<Scorch> novas;                   // recent novas: blizzard + rune circle (p, radius, age)
+    Model crystalM{};
+    Texture2D runeTex{};
+    float frostFlash = 0;
+    float Wind(float t) const { float g = std::max(0.0f, std::sin(t * 0.23f) * std::sin(t * 0.71f + 1.0f)); return 0.25f + 1.6f * g * g; }
+    float GroundAt(const Game& g, float x, float z) const;
+    Texture2D fireTex{};
     Vector2 sunScreen{};
     std::vector<float> chunkX0;
     Model far{};
@@ -83,6 +121,7 @@ private:
     int sceneW = 0, sceneH = 0;
     Camera3D cam{}, lightCam{};
     bool shadowPass = false;
+    bool supersample = true;          // F5 toggles
     float curEmissive = -1, playerYaw = -20, runPhase = 0, frameDt = 0;
 
     // per-frame palette
@@ -103,6 +142,47 @@ private:
     void UpdateCape(const Game& g);
     void DrawPlayerHD(const Game& g);
     void DrawArrows(const Game& g);
+public:
+    struct CreatureAnim { int cur = -1, prev = -1; float t = 0, prevT = 0, blend = 1, rate = 1; bool loop = true, prevLoop = true, hurt = false; Enemy last{}; };
+private:
+    struct RigClip { std::string name; int frames = 0; float fps = 30; std::vector<Transform> pose; };
+    struct Rig { Model m{}; std::vector<RigClip> clips; std::vector<int> map; ModelAnimation scratch{}; std::vector<Transform> pose; Transform* ptr = nullptr;
+                 float fit = 1, base = 0; Vector3 center{}; bool ok = false; };
+    struct Corpse { Enemy e{}; CreatureAnim s; float age = 0; };
+    Rig wolfRig, hawkRig;
+    std::unordered_map<int, CreatureAnim> canim;
+    std::vector<Corpse> corpses;
+    bool LoadRig(Rig& r, const char* file);
+    int RigAnim(const Rig& r, const char* name) const;
+    void RigPose(Rig& r, const CreatureAnim& s);
+    void LoadCreatures();
+    void UpdateCreatures(const Game& g);
+    void DrawWolfRig(const Game& g, const Enemy& e, CreatureAnim& s, float sink = 0);
+    void DrawHawkRig(const Game& g, const Enemy& e, CreatureAnim& s);
+    void DrawCorpses(const Game& g);
+    // ---- skinned hero (Quaternius CC0 character + retargeted animation library)
+    struct HeroAnim { std::string name; int frames = 0; float fps = 30; std::vector<Transform> pose; };
+    bool heroOk = false, useHero = true;
+    std::vector<Model> heroM;
+    std::vector<HeroAnim> heroAnims;
+    std::vector<int> heroParent;
+    std::vector<std::string> heroBones;
+    std::vector<Transform> hPose, hPrevPose;
+    std::vector<float> heroLoopT;
+    int hCur = -1; float hBlend = 1;
+    std::vector<std::vector<int>> heroMap;                       // per model: model bone -> animation bone
+    std::vector<std::vector<Transform>> heroModelPose;
+    std::vector<ModelAnimation> heroScratch;
+    std::vector<Transform*> heroFramePtr;
+    std::string heroAnimName; float heroAnimT = 0, heroFadeT = 0.12f;
+    std::vector<std::pair<Vector3, Vector3>> heroTrail;
+    Vector3 heroAimM{ 0, 0, 1 }, heroGripM{}, heroNockM{}; float heroPull = 0;
+    void LoadHero();
+    void UpdateHero(const Game& g);
+    void DrawHero(const Game& g);
+    int HeroBone(const char* n) const { for (size_t i = 0; i < heroBones.size(); ++i) if (heroBones[i] == n) return (int)i; return -1; }
+    int HeroAnimId(const char* n) const { for (size_t i = 0; i < heroAnims.size(); ++i) if (heroAnims[i].name == n) return (int)i; return -1; }
+    Matrix HeroRoot(const Game& g) const;
     std::vector<Model> wm;
     void BuildWolfModel();
     void DrawWolfHD(const Game& g, const Enemy& e);

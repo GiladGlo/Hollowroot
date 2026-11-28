@@ -1,0 +1,303 @@
+// Hero3D.inl — the skinned hero: Quaternius CC0 "Ranger" outfit on the universal base rig, driven by the
+// retargeted Universal Animation Library (assets/hero/hero_anims.bin, built by tools/retarget/retarget.py).
+// Poses are world-space (model space) TRS per bone; each frame we sample + crossfade, add procedural tweaks
+// (bow aim, ledge hang), then CPU-skin every model part with raylib's UpdateModelAnimation. F4 = old hero.
+// Included from Render3D.cpp.
+
+static Transform HLerp(const Transform& a, const Transform& b, float u) {
+    return { Vector3Lerp(a.translation, b.translation, u), QuaternionSlerp(a.rotation, b.rotation, u), Vector3Lerp(a.scale, b.scale, u) };
+}
+static Matrix HMat(const Transform& t) {
+    return MatrixMultiply(QuaternionToMatrix(t.rotation), MatrixTranslate(t.translation.x, t.translation.y, t.translation.z));
+}
+static constexpr float HERO_SCALE = 0.7f;
+
+void Renderer::LoadHero() {
+    heroOk = false;
+    std::string base;
+    for (std::string b : { std::string(GetApplicationDirectory()) + "assets/hero/", std::string("assets/hero/") })
+        if (FileExists((b + "hero_anims.bin").c_str())) { base = b; break; }
+    if (base.empty()) return;
+    // ---- animation library
+    FILE* f = std::fopen((base + "hero_anims.bin").c_str(), "rb");
+    if (!f) return;
+    char magic[4]; int nb = 0, na = 0;
+    bool ok = std::fread(magic, 1, 4, f) == 4 && std::memcmp(magic, "HRA1", 4) == 0 && std::fread(&nb, 4, 1, f) == 1 && std::fread(&na, 4, 1, f) == 1 && nb > 0 && nb < 256;
+    if (ok) {
+        heroBones.resize(nb);
+        for (int i = 0; i < nb && ok; ++i) { char n[32]; ok = std::fread(n, 1, 32, f) == 32; n[31] = 0; heroBones[i] = n; }
+        for (int a = 0; a < na && ok; ++a) {
+            HeroAnim an; char n[32]; int fr = 0; float fps = 30;
+            ok = std::fread(n, 1, 32, f) == 32 && std::fread(&fr, 4, 1, f) == 1 && std::fread(&fps, 4, 1, f) == 1 && fr > 0;
+            if (!ok) break;
+            n[31] = 0; an.name = n; an.frames = fr; an.fps = fps;
+            std::vector<float> raw((size_t)fr * nb * 10);
+            ok = std::fread(raw.data(), 4, raw.size(), f) == raw.size();
+            an.pose.resize((size_t)fr * nb);
+            for (size_t k = 0; k < an.pose.size(); ++k) {
+                const float* r = &raw[k * 10];
+                an.pose[k] = { { r[0], r[1], r[2] }, { r[3], r[4], r[5], r[6] }, { r[7], r[8], r[9] } };
+            }
+            heroAnims.push_back(std::move(an));
+        }
+    }
+    std::fclose(f);
+    if (!ok || heroAnims.empty()) { heroAnims.clear(); return; }
+    // ---- model parts (body outfit, face, hair/beard); each has its own skin, matched to the library by bone name
+    for (const char* file : { "Male_Ranger_game.gltf", "Hero_Head.gltf", "Hair_Beard_game.gltf" }) {
+        std::string path = base + file;
+        if (!FileExists(path.c_str())) continue;
+        Model m = LoadModel(path.c_str());
+        if (m.meshCount == 0 || m.boneCount == 0) { UnloadModel(m); continue; }
+        for (int i = 0; i < m.materialCount; ++i) {
+            m.materials[i].shader = lit;
+            Texture2D& t = m.materials[i].maps[MATERIAL_MAP_DIFFUSE].texture;
+            if (t.id > 1 && t.mipmaps <= 1) { GenTextureMipmaps(&t); SetTextureFilter(t, TEXTURE_FILTER_TRILINEAR); }
+        }
+        std::vector<int> map(m.boneCount, -1);
+        for (int i = 0; i < m.boneCount; ++i) map[i] = HeroBone(m.bones[i].name);
+        heroM.push_back(m);
+        heroMap.push_back(std::move(map));
+    }
+    if (heroM.empty()) return;
+    heroModelPose.resize(heroM.size());
+    heroFramePtr.resize(heroM.size());
+    heroScratch.resize(heroM.size());
+    for (size_t i = 0; i < heroM.size(); ++i) {
+        heroModelPose[i].resize(heroM[i].boneCount);
+        heroFramePtr[i] = heroModelPose[i].data();
+        ModelAnimation& a = heroScratch[i];
+        a = {};
+        a.boneCount = heroM[i].boneCount; a.frameCount = 1;
+        a.bones = heroM[i].bones; a.framePoses = &heroFramePtr[i];
+    }
+    // parents in library order (from the body's skeleton)
+    heroParent.assign(nb, -1);
+    for (int i = 0; i < heroM[0].boneCount; ++i) {
+        int a = heroMap[0][i], pp = heroM[0].bones[i].parent;
+        if (a >= 0 && pp >= 0) heroParent[a] = heroMap[0][pp];
+    }
+    heroLoopT.assign(heroAnims.size(), 0);
+    hPose = heroAnims[0].pose; hPose.resize(nb);
+    int idle = HeroAnimId("Idle_Loop");
+    if (idle >= 0) hPose.assign(heroAnims[idle].pose.begin(), heroAnims[idle].pose.begin() + nb);
+    hPrevPose = hPose;
+    heroOk = true;
+    TraceLog(LOG_INFO, "HERO: %d bones, %d anims, %d parts", nb, (int)heroAnims.size(), (int)heroM.size());
+}
+
+Matrix Renderer::HeroRoot(const Game& g) const {
+    const Player& p = g.pl;
+    Vector3 feet = W(p.box.x + p.box.w / 2, p.box.y + p.box.h);
+    return MatrixMultiply(MatrixMultiply(MatrixScale(HERO_SCALE, HERO_SCALE, HERO_SCALE), MatrixRotateY((playerYaw + heroYawOff) * DEG2RAD)), MatrixTranslate(feet.x, feet.y, feet.z));
+}
+
+void Renderer::UpdateHero(const Game& g) {
+    const Player& p = g.pl;
+    const int nb = (int)heroBones.size();
+    const float dt = frameDt;
+    playerYaw += ((p.facing > 0 ? -20.0f : 200.0f) - playerYaw) * std::min(1.0f, dt * 14);
+
+    // ---- choose the clip: name, and either a progress (0..1, one-shot) or a looping playback rate
+    const char* clip = "Idle_Loop"; float prog = -1, rate = 1, a0 = 0, a1 = 1, fade = 0.12f;
+    const bool moving = p.onGround && std::fabs(p.vel.x) > 20;
+    const bool bowOn = p.drawing || p.bowAnim > 0;
+    if (p.hanging) { clip = "Jump_Loop"; prog = 0.3f; }
+    else if (p.pullT > 0) { clip = "Jump_Start"; prog = 1.0f - p.pullT / 0.22f; a0 = 0.3f; a1 = 0.8f; fade = 0.06f; }
+    else if (p.rollT > 0) { clip = "Roll"; prog = 1.0f - p.rollT / 0.30f; a0 = 0.08f; a1 = 0.72f; fade = 0.05f; }
+    else if (p.attackT > 0) {
+        float dur = p.combo == 3 ? 0.36f : 0.28f;
+        clip = "Sword_Attack"; prog = 1.0f - p.attackT / dur; a0 = 0.18f; a1 = 0.62f; fade = 0.05f;
+    }
+    else if (bowOn) { clip = "Pistol_Aim_Neutral"; prog = 0.5f; fade = 0.08f; }
+    else if (p.castT > 0) { clip = "Spell_Simple_Shoot"; prog = 1.0f - p.castT / (p.castSpell == SP_FROST ? 0.5f : 0.3f); fade = 0.06f; }
+    else if (p.hurtFlash > 0) { clip = "Hit_Chest"; prog = 0.45f; fade = 0.05f; }
+    else if (!p.onGround) { clip = "Jump_Loop"; rate = 1; }
+    else if (moving && p.sprinting) { clip = "Sprint_Loop"; rate = std::fabs(p.vel.x) / 210.0f; }
+    else if (moving) { clip = std::fabs(p.vel.x) < 70 ? "Walk_Loop" : "Jog_Fwd_Loop"; rate = std::fabs(p.vel.x) / (std::fabs(p.vel.x) < 70 ? 70.0f : 150.0f); }
+    int id = HeroAnimId(clip);
+    if (id < 0) id = 0;
+    const HeroAnim& A = heroAnims[id];
+    if (A.name != heroAnimName) {                       // crossfade from wherever we are
+        hPrevPose = hPose; hBlend = 0; heroAnimName = A.name;
+        if (prog < 0) heroAnimT = 0;
+        hCur = id;
+    }
+    heroFadeT = fade;
+    auto Sample = [&](const HeroAnim& an, float t, bool loop, std::vector<Transform>& out) {
+        float fr = t * an.fps;
+        int n = an.frames;
+        if (loop && n > 1) fr = std::fmod(std::max(0.0f, fr), (float)(n - 1));
+        fr = std::clamp(fr, 0.0f, (float)(n - 1));
+        int i0 = (int)fr, i1 = std::min(n - 1, i0 + 1);
+        float u = fr - i0;
+        out.resize(nb);
+        for (int b = 0; b < nb; ++b) out[b] = HLerp(an.pose[(size_t)i0 * nb + b], an.pose[(size_t)i1 * nb + b], u);
+    };
+    std::vector<Transform> cur;
+    if (prog >= 0) {
+        float u = a0 + (a1 - a0) * std::clamp(prog, 0.0f, 1.0f);
+        Sample(A, u * (A.frames - 1) / A.fps, false, cur);
+    } else {
+        heroAnimT += dt * std::clamp(rate, 0.4f, 2.2f);
+        Sample(A, heroAnimT, true, cur);
+    }
+    // bow: blend toward the up / down aim poses by the aim angle
+    if (bowOn) {
+        float ang = p.aimAng;
+        int other = HeroAnimId(ang > 0 ? "Pistol_Aim_Up" : "Pistol_Aim_Down");
+        if (other >= 0) {
+            std::vector<Transform> o; Sample(heroAnims[other], 0.1f, false, o);
+            float u = std::clamp(std::fabs(ang) / 0.9f, 0.0f, 1.0f);
+            for (int b = 0; b < nb; ++b) cur[b] = HLerp(cur[b], o[b], u);
+        }
+    }
+    // keep the clip in place: the game moves the body; animation root drift would fight it
+    int pel = HeroBone("pelvis");
+    if (pel >= 0) {
+        Vector3 rest = heroAnims[HeroAnimId("Idle_Loop") >= 0 ? HeroAnimId("Idle_Loop") : 0].pose[pel].translation;
+        Vector3 d = { cur[pel].translation.x - rest.x, 0, cur[pel].translation.z - rest.z };
+        if (std::string(clip) == "Roll") d.y = 0;
+        for (auto& t : cur) t.translation = Vector3Subtract(t.translation, d);
+    }
+    // crossfade
+    hBlend = std::min(1.0f, hBlend + dt / std::max(0.01f, heroFadeT));
+    float k = hBlend * hBlend * (3 - 2 * hBlend);
+    hPose.resize(nb);
+    for (int b = 0; b < nb; ++b) hPose[b] = HLerp(hPrevPose[b], cur[b], k);
+
+    // ---- procedural: rotate a bone's subtree (world-space pose, so rotate positions about the bone's pivot)
+    auto Subtree = [&](int root, Quaternion q) {
+        if (root < 0) return;
+        Vector3 piv = hPose[root].translation;
+        for (int b = 0; b < nb; ++b) {
+            int x = b; bool in = false;
+            while (x >= 0) { if (x == root) { in = true; break; } x = heroParent[x]; }
+            if (!in) continue;
+            hPose[b].translation = Vector3Add(piv, Vector3RotateByQuaternion(Vector3Subtract(hPose[b].translation, piv), q));
+            hPose[b].rotation = QuaternionNormalize(QuaternionMultiply(q, hPose[b].rotation));
+        }
+    };
+    auto AimBone = [&](const char* from, const char* to, Vector3 dir, float amt) {
+        int a = HeroBone(from), b = HeroBone(to);
+        if (a < 0 || b < 0) return;
+        Vector3 cd = Vector3Normalize(Vector3Subtract(hPose[b].translation, hPose[a].translation));
+        Quaternion q = QuaternionFromVector3ToVector3(cd, Vector3Normalize(dir));
+        Subtree(a, QuaternionSlerp(QuaternionIdentity(), q, amt));
+    };
+    auto Pos = [&](const char* n) { int b = HeroBone(n); return b >= 0 ? hPose[b].translation : Vector3{}; };
+    auto TwoBone = [&](const char* up, const char* lo, const char* hd, Vector3 T, Vector3 pole) {   // analytic 2-bone IK
+        Vector3 S = Pos(up);
+        float L1 = Vector3Distance(S, Pos(lo)), L2 = Vector3Distance(Pos(lo), Pos(hd));
+        Vector3 d3 = Vector3Subtract(T, S);
+        float d = std::clamp(Vector3Length(d3), 0.01f, L1 + L2 - 0.002f);
+        Vector3 dir = Vector3Normalize(d3);
+        float a = (L1 * L1 + d * d - L2 * L2) / (2 * d), h = std::sqrt(std::max(0.0f, L1 * L1 - a * a));
+        Vector3 pl = Vector3Normalize(Vector3Subtract(pole, Vector3Scale(dir, Vector3DotProduct(pole, dir))));
+        Vector3 E = Vector3Add(Vector3Add(S, Vector3Scale(dir, a)), Vector3Scale(pl, h));
+        AimBone(up, lo, Vector3Subtract(E, S), 1);
+        AimBone(lo, hd, Vector3Subtract(Vector3Add(S, Vector3Scale(dir, d)), Pos(lo)), 1);
+    };
+    if (bowOn) {                                        // archer's stance: bow arm straight along the aim, string hand drawn back
+        float ang = std::clamp(p.aimAng, -1.1f, 1.1f);
+        Vector3 aim = { 0, std::sin(ang), std::cos(ang) };
+        float pull = p.drawing ? std::min(1.0f, p.drawHold / BOW_DRAW) : 0.15f;
+        Vector3 Sl = Pos("upperarm_l");
+        float reach = Vector3Distance(Sl, Pos("lowerarm_l")) + Vector3Distance(Pos("lowerarm_l"), Pos("hand_l"));
+        Vector3 grip = Vector3Add(Sl, Vector3Scale(aim, reach * 0.97f));
+        TwoBone("upperarm_l", "lowerarm_l", "hand_l", grip, { 0.3f, -1, 0 });
+        // the bow is placed from the aim itself (not the hand's roll) so it stays square to the arrow
+        heroAimM = aim; heroPull = pull;
+        heroGripM = Vector3Add(Pos("hand_l"), Vector3Scale(aim, 0.0f));
+        heroNockM = Vector3Subtract(heroGripM, Vector3Scale(aim, 0.26f + 0.34f * pull));
+        Vector3 handT = Vector3Subtract(heroNockM, Vector3Scale(aim, 0.05f));
+        TwoBone("upperarm_r", "lowerarm_r", "hand_r", handT, { -1, 0.2f, -0.6f });
+    }
+    if (p.hanging) {                                    // both arms straight up to the ledge
+        AimBone("upperarm_l", "lowerarm_l", { 0.15f, 1, 0.25f }, 1);
+        AimBone("upperarm_r", "lowerarm_r", { -0.15f, 1, 0.25f }, 1);
+        AimBone("lowerarm_l", "hand_l", { 0.1f, 1, 0.2f }, 1);
+        AimBone("lowerarm_r", "hand_r", { -0.1f, 1, 0.2f }, 1);
+    }
+
+    // ---- push the pose into every part and skin it on the CPU
+    for (size_t m = 0; m < heroM.size(); ++m) {
+        Model& mdl = heroM[m];
+        for (int i = 0; i < mdl.boneCount; ++i) {
+            int a = heroMap[m][i];
+            heroModelPose[m][i] = a >= 0 ? hPose[a] : mdl.bindPose[i];
+        }
+        UpdateModelAnimation(mdl, heroScratch[m], 0);
+    }
+}
+
+void Renderer::DrawHero(const Game& g) {
+    const Player& p = g.pl;
+    const bool hurt = p.hurtFlash > 0;
+    const Color tint = hurt ? Color{ 255, 150, 150, 255 } : WHITE;
+    const Matrix root = HeroRoot(g);
+    for (auto& m : heroM) Part(m, root, tint);
+
+    // ---- weapons, attached to the hand bones (old procedural meshes; model space is ~1/HERO_SCALE larger)
+    auto BoneW = [&](const char* n) { int b = HeroBone(n); return b >= 0 ? MatrixMultiply(HMat(hPose[b]), root) : root; };
+    const float ws = 1.0f / HERO_SCALE * 0.62f;
+    const bool attacking = p.attackT > 0;
+    const bool bowOn = !attacking && (p.drawing || p.bowAnim > 0);
+    Matrix handR = BoneW("hand_r"), handL = BoneW("hand_l");
+    Matrix sword;
+    if (bowOn) sword = MatrixMultiply(MatrixMultiply(MatrixMultiply(MatrixScale(ws, ws, ws), MatrixRotateZ(-150 * DEG2RAD)), MatrixTranslate(0.17f, 0.02f, -0.1f)), BoneW("pelvis"));
+    else sword = MatrixMultiply(MatrixMultiply(MatrixMultiply(MatrixScale(ws, ws, ws), MatrixRotateX(-90 * DEG2RAD)), MatrixTranslate(0.0f, 0.09f, 0.02f)), handR);
+    Part(pm[PM_SWORD], sword, tint, attacking && !hurt ? 1.15f : 0);
+
+    // sword trail (FX pass): a fading ribbon through the last blade positions
+    if (!shadowPass) {
+        Vector3 hilt = Vector3Transform({ 0, -0.35f, 0 }, sword), tip = Vector3Transform({ 0, -0.95f, 0 }, sword);
+        if (!attacking) heroTrail.clear();
+        else {
+            heroTrail.push_back({ hilt, tip });
+            if (heroTrail.size() > 7) heroTrail.erase(heroTrail.begin());
+            for (size_t i = 1; i < heroTrail.size(); ++i) {
+                unsigned char al = (unsigned char)(150 * i / heroTrail.size());
+                Color c{ 170, 210, 255, al };
+                const auto& A = heroTrail[i - 1]; const auto& B = heroTrail[i];
+                trails.push_back({ A.first, A.second, B.second, c }); trails.push_back({ A.first, B.second, A.second, c });
+                trails.push_back({ A.first, B.second, B.first, c }); trails.push_back({ A.first, B.first, B.second, c });
+            }
+        }
+    }
+
+    // ---- bow in the left hand, string to the right hand while drawing
+    if (bowOn) {
+        const float bt = BOW_ANIM - p.bowAnim;
+        float pull = p.drawing ? std::min(1.0f, p.drawHold / BOW_DRAW) : 0;
+        const float bs = ws * 1.45f;
+        const Vector3 X = heroAimM, Y = { 0, heroAimM.z, -heroAimM.y }, Z = Vector3CrossProduct(X, Y);
+        const Matrix basis = { X.x, Y.x, Z.x, heroGripM.x,  X.y, Y.y, Z.y, heroGripM.y,  X.z, Y.z, Z.z, heroGripM.z,  0, 0, 0, 1 };
+        Matrix bm = MatrixMultiply(MatrixMultiply(MatrixScale(bs * (1 + 0.6f * pull), bs, bs), basis), root);
+        Part(pm[PM_BOW], bm, tint);
+        Vector3 tipA = Vector3Transform({ -0.09f, 0.42f, 0 }, bm), tipB = Vector3Transform({ -0.09f, -0.42f, 0 }, bm);
+        Vector3 hand = Vector3Transform(heroNockM, root);
+        Vector3 mid = Vector3Lerp(tipA, tipB, 0.5f);
+        if (p.drawing) mid = hand;
+        else if (bt >= BOW_DRAW) {
+            float rt = bt - BOW_DRAW;
+            Vector3 fwd = Vector3Normalize(Vector3Subtract(Vector3Transform({ 1, 0, 0 }, bm), Vector3Transform({ 0, 0, 0 }, bm)));
+            mid = Vector3Add(mid, Vector3Scale(fwd, std::sin(rt * 95) * 0.035f * std::exp(-rt * 14)));
+        }
+        auto Seg = [&](Vector3 a, Vector3 b2, float th, Color c) {
+            Vector3 d = Vector3Subtract(b2, a);
+            float len = Vector3Length(d);
+            if (len < 1e-4f) return;
+            Matrix rot = QuaternionToMatrix(QuaternionFromVector3ToVector3({ 1, 0, 0 }, Vector3Scale(d, 1 / len)));
+            Part(cube, MatrixMultiply(MatrixMultiply(MatrixMultiply(MatrixScale(len, th, th), MatrixTranslate(len / 2, 0, 0)), rot), MatrixTranslate(a.x, a.y, a.z)), c);
+        };
+        Seg(tipA, mid, 0.006f, { 232, 228, 214, 255 });
+        Seg(tipB, mid, 0.006f, { 232, 228, 214, 255 });
+        if (p.drawing) {                                // nocked arrow from the string hand through the grip
+            Vector3 gripW = Vector3Transform({ 0, 0, 0 }, bm);
+            Vector3 dir = Vector3Normalize(Vector3Subtract(gripW, hand));
+            Matrix rot = QuaternionToMatrix(QuaternionFromVector3ToVector3({ 1, 0, 0 }, dir));
+            Part(pm[PM_ARROW], MatrixMultiply(rot, MatrixTranslate(hand.x, hand.y, hand.z)), tint);
+        }
+    }
+}

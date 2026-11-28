@@ -1,3 +1,4 @@
+#include <cstdarg>
 // Hollowroot - entry point. `Hollowroot --selftest` runs headless checks (no window).
 #include "Game.h"
 #include "Render3D.h"
@@ -12,6 +13,7 @@ static int SelfTest() {
     int fails = 0;
     auto check = [&](bool ok, const char* what) { std::printf("[%s] %s\n", ok ? " OK " : "FAIL", what); if (!ok) ++fails; };
     check(rpg::XpToNext(1) == 100, "XP L1->2 = 100");
+    { Game lg; check(lg.TestLedgeGrab(), "Ledge grab: hang while falling past a branch, jump pulls up onto it"); }
     check(rpg::XpToNext(10) == 3981, "XP L10->11 = 3981");
     check(rpg::XpToNext(30) == 23088, "XP L30->31 = 23088");
     check(rpg::Threat(1, 1) == 1 && rpg::Threat(6, 18) == 6 && rpg::Threat(12, 40) == 14, "Threat table");
@@ -49,56 +51,111 @@ static int SelfTest() {
     return fails ? 1 : 0;
 }
 
+// Ask hybrid-graphics laptops/PCs (NVIDIA Optimus, AMD PowerXpress) to run the game on the dedicated GPU
+#ifdef _WIN32
+extern "C" {
+__declspec(dllexport) unsigned long NvOptimusEnablement = 0x00000001;
+__declspec(dllexport) int AmdPowerXpressRequestHighPerformance = 1;
+}
+#endif
+
+// Record which GPU / driver OpenGL picked (gpu.txt next to the exe)
+static void GpuLog(int level, const char* text, va_list args) {
+    char buf[512];
+    vsnprintf(buf, sizeof buf, text, args);
+    if (std::strstr(buf, "> Vendor") || std::strstr(buf, "> Renderer") || std::strstr(buf, "> Version") || std::strstr(buf, "> GLSL")) {
+        static bool first = true;
+        if (FILE* f = std::fopen("gpu.txt", first ? "w" : "a")) { std::fprintf(f, "%s\n", buf); std::fclose(f); }
+        first = false;
+    }
+    if (level >= LOG_WARNING) std::fprintf(stderr, "%s\n", buf);
+}
+
 int main(int argc, char** argv) {
     bool shot = false;
     int shotFrame = 150, startDepth = 1;
     bool botMode = false, bake = false, shotBow = false;
-    int platK = -1;
+    int platK = -1, climbK = -1;
     int bowShots = 0, seqStart = 0, seqStep = 0, seqN = 0, seqFrame = 0;
-    int perfFrames = 0;
+    int perfFrames = 0, castK = -1, castLead = -1;
+    bool panelShot = false; int holdBow = -1;
+    bool spells = false;
+    for (int i = 1; i < argc; ++i) if (std::strcmp(argv[i], "--spells") == 0) spells = true;   // start with all spells learned
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--selftest") == 0) return SelfTest();
         if (std::strcmp(argv[i], "--sim") == 0) {
             int d = 1;
             for (int k = 1; k < argc; ++k) if (std::strcmp(argv[k], "--depth") == 0 && k + 1 < argc) d = std::max(1, std::atoi(argv[k + 1]));
-            Game g; g.Init(); g.Sim(i + 1 < argc ? (float)std::atof(argv[i + 1]) : 120.0f, d); return 0;
+            Game g; g.Init(); g.allSpells = spells; g.Sim(i + 1 < argc ? (float)std::atof(argv[i + 1]) : 120.0f, d); return 0;
         }
         if (std::strcmp(argv[i], "--bot") == 0) botMode = true;
         if (std::strcmp(argv[i], "--seq") == 0 && i + 2 < argc) { seqStart = std::atoi(argv[i + 1]); seqStep = std::atoi(argv[i + 2]); botMode = true; }   // seq_NNN.png every step frames
         if (std::strcmp(argv[i], "--plat") == 0 && i + 1 < argc) platK = std::atoi(argv[i + 1]);   // with --shot: stand on platform k
         if (std::strcmp(argv[i], "--shot-bow") == 0) { shotBow = true; botMode = true; }   // capture bow_draw.png + bow_flight.png
         if (std::strcmp(argv[i], "--bake") == 0) bake = true;
+        if (std::strcmp(argv[i], "--panel") == 0) panelShot = true;
+        if (std::strcmp(argv[i], "--holdbow") == 0 && i + 1 < argc) holdBow = std::atoi(argv[i + 1]);   // with --shot: hold the bow for N frames before the capture   // with --shot: open the character page
+        if (std::strcmp(argv[i], "--climb") == 0 && i + 1 < argc) climbK = std::atoi(argv[i + 1]);   // with --shot: stand at a climbing tree (0 foot, 1 middle, 2 top)
+        if (std::strcmp(argv[i], "--cast") == 0 && i + 1 < argc) castK = std::atoi(argv[i + 1]);
+        if (std::strcmp(argv[i], "--lead") == 0 && i + 1 < argc) castLead = std::atoi(argv[i + 1]);   // frames between the cast and the capture; --cast 5 = ground explosion   // with --shot: cast spell N (0-3) just before the capture
         if (std::strcmp(argv[i], "--perf") == 0 && i + 1 < argc) perfFrames = std::atoi(argv[i + 1]);   // bot play N frames, write perf.txt   // write pose-reference sprite sheets to assets/pose_refs
         if (std::strcmp(argv[i], "--depth") == 0 && i + 1 < argc) startDepth = std::max(1, std::atoi(argv[i + 1]));
         if (std::strcmp(argv[i], "--shot") == 0) { shot = true; if (i + 1 < argc) shotFrame = std::atoi(argv[i + 1]); if (shotFrame <= 0) shotFrame = 150; }   // play 2.5 s next to a wave, save shot.png, quit
     }
 
-    SetConfigFlags(FLAG_WINDOW_RESIZABLE | FLAG_VSYNC_HINT | FLAG_MSAA_4X_HINT);
-    InitWindow(1280, 720, "Hollowroot");
+    SetTraceLogCallback(GpuLog);
+    bool fullscreen = false;
+    for (int i = 1; i < argc; ++i) if (std::strcmp(argv[i], "--fullscreen") == 0) fullscreen = true;
+    bool noVsync = false; int winW = 1280, winH = 720;
+    for (int i = 1; i < argc; ++i) {
+        if (std::strcmp(argv[i], "--novsync") == 0) noVsync = true;                     // uncapped fps (benchmarking)
+        if (std::strcmp(argv[i], "--res") == 0 && i + 2 < argc) { winW = std::atoi(argv[i + 1]); winH = std::atoi(argv[i + 2]); }
+    }
+    SetConfigFlags(FLAG_WINDOW_RESIZABLE | (noVsync ? 0 : FLAG_VSYNC_HINT) | FLAG_MSAA_4X_HINT);
+    InitWindow(winW, winH, "Hollowroot");
     SetExitKey(KEY_NULL);
-    SetTargetFPS(144);
+    if (fullscreen) ToggleBorderlessWindowed();
+    SetTargetFPS(noVsync ? 0 : 144);
 
     Game game;
+    for (int i = 1; i + 1 < argc; ++i) if (std::strcmp(argv[i], "--seed") == 0) game.fixedSeed = (uint32_t)std::atoi(argv[i + 1]);
     game.Init();
+    game.allSpells = spells;
     Renderer renderer;
     renderer.Init();
+    for (int i = 1; i < argc; ++i) if (std::strcmp(argv[i], "--nort") == 0) renderer.rtFx = false;   // ray-traced-style effects off
+    for (int i = 1; i + 1 < argc; ++i) if (std::strcmp(argv[i], "--heroyaw") == 0) renderer.heroYawOff = (float)std::atof(argv[i + 1]);   // debug: hero model yaw offset
     if (bake) { renderer.BakePoseRefs(game, "assets/pose_refs"); renderer.Unload(); CloseWindow(); return 0; }
     game.bot = botMode;
     if (perfFrames > 0) botMode = true;
     game.bot = botMode;
     if (shot || botMode) game.DebugStartAtWave(startDepth);
     if (platK >= 0) game.DebugWarpToPlatform(platK);
+    if (climbK >= 0) game.DebugWarpToClimb(climbK);
+    for (int i = 1; i < argc; ++i) if (std::strcmp(argv[i], "--hang") == 0) game.DebugHang();
+    for (int i = 1; i + 1 < argc; ++i) if (std::strcmp(argv[i], "--step") == 0) game.DebugStep(std::atoi(argv[i + 1]));   // stand next to the k-th 2+ row drop
     double perfStart = 0, worst = 0;
     std::string spikes;
     int frame = 0;
     while (!WindowShouldClose() && !game.wantQuit) {
+        if (IsKeyPressed(KEY_F11) || ((IsKeyDown(KEY_LEFT_ALT) || IsKeyDown(KEY_RIGHT_ALT)) && IsKeyPressed(KEY_ENTER))) ToggleBorderlessWindowed();
         float dt = std::min(GetFrameTime(), 1.0f / 30.0f);
         game.Update(dt);
+        if (shot && castK >= 0 && frame + (castLead >= 0 ? castLead : castK == 0 ? 14 : castK == 3 ? 10 : castK == 4 ? 26 : 4) == shotFrame) {
+            if (castK == 5) game.DebugBoom(); else game.DebugCast(castK == 4 ? 0 : castK);   // 4 = firebolt, captured later (impact)
+        }
+        if (panelShot && frame == shotFrame - 3) game.DebugPanel();
+        if (holdBow > 0 && frame == shotFrame - holdBow) game.debugHoldBow = true;
         if (shot && ++frame == shotFrame) renderer.shotPath = "shot.png";
         if (shotBow && bowShots == 0 && game.BowFullyDrawn()) { renderer.shotPath = "bow_draw.png"; bowShots = 1; }
         else if (shotBow && bowShots == 1 && game.ArrowJustFlying()) { renderer.shotPath = "bow_flight.png"; bowShots = 2; }
         std::string seqName;
         if (seqStep > 0 && ++seqFrame >= seqStart && (seqFrame - seqStart) % seqStep == 0) { seqName = TextFormat("seq_%03d.png", seqN++); renderer.shotPath = seqName.c_str(); }
+        static std::string userShot;                      // F12: full-resolution screenshot (screenshot_NNN.png next to the exe)
+        if (IsKeyPressed(KEY_F12)) {
+            for (int k = 0; k < 1000; ++k) { userShot = TextFormat("screenshot_%03d.png", k); if (!FileExists(userShot.c_str())) break; }
+            renderer.shotPath = userShot.c_str();
+        }
         renderer.Draw(game);
         if (shotBow && bowShots == 2) break;
         if (seqStep > 0 && seqN >= 36) break;

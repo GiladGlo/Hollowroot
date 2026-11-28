@@ -340,15 +340,45 @@ void Renderer::DrawPlayerHD(const Game& g) {
         float recoil = bt >= BOW_DRAW ? std::exp(-(bt - BOW_DRAW) * 22) : 0.0f;
         float bowArm = 88 + 7 * recoil, drawArm = 82 - 12 * follow;
         float drawElbow = bt < BOW_DRAW ? 22 + 104 * pull : 126 + 18 * follow;
-        arm[0] += (bowArm - arm[0]) * bowK; elbow[0] += (2 - elbow[0]) * bowK;
-        arm[1] += (drawArm - arm[1]) * bowK; elbow[1] += (drawElbow - elbow[1]) * bowK;
+        const float aimDeg = p.aimAng * RAD2DEG * 0.9f;            // tilt both arms toward the auto-aim angle
+        arm[0] += (bowArm + aimDeg - arm[0]) * bowK; elbow[0] += (2 - elbow[0]) * bowK;
+        arm[1] += (drawArm + aimDeg - arm[1]) * bowK; elbow[1] += (drawElbow - elbow[1]) * bowK;
         bladeRel = 172 - (arm[1] + elbow[1]);                  // sword hangs down from the drawing hand
         twist = -12 * bowK * (0.5f + 0.5f * pull); lean -= 4 * pull; headTilt = 2 * bowK;
+    }
+    if (!attacking && !bow && !rolling && p.castT > 0) {      // spell cast: off-hand thrust (fire, lightning), both arms flung (frost), palm to the ground (roots)
+        const float dur = p.castSpell == SP_FROST ? 0.5f : 0.3f;
+        float pr = 1.0f - p.castT / dur, kk = std::sin(std::min(1.0f, pr * 1.6f) * PI * 0.5f) * (pr > 0.7f ? 1 - (pr - 0.7f) / 0.3f : 1.0f);
+        float ta0 = 85, te0 = 4, ta1 = arm[1], te1 = elbow[1];
+        if (p.castSpell == SP_FROST) {                        // both hands up gathering frost, then slam down into the ground
+            auto Sm = [](float x) { x = std::clamp(x, 0.0f, 1.0f); return x * x * (3 - 2 * x); };
+            float up = Sm(pr / 0.3f), slam = Sm((pr - 0.44f) / 0.14f), back = Sm((pr - 0.8f) / 0.2f);
+            kk = up * (1 - back);
+            ta0 = ta1 = 168 - 120 * slam; te0 = te1 = 18 - 10 * slam;
+            hipY -= 0.1f * slam * (1 - back);
+            if (slam > 0) { thigh[0] = 45 * slam; knee[0] = 80 * slam; thigh[1] = -20 * slam; knee[1] = 40 * slam; }
+            lean += -6 * up * (1 - slam) + 14 * slam;
+        }
+        else if (p.castSpell == SP_ROOT) { ta0 = 45; te0 = 8; hipY -= 0.06f * kk; thigh[0] = 30; knee[0] = 55; }
+        arm[0] += (ta0 - arm[0]) * kk; elbow[0] += (te0 - elbow[0]) * kk;
+        arm[1] += (ta1 - arm[1]) * kk; elbow[1] += (te1 - elbow[1]) * kk;
+        lean += 5 * kk; twist = -10 * kk;
     }
     if (rolling) {
         thigh[0] = thigh[1] = 100; knee[0] = knee[1] = 130;
         arm[0] = arm[1] = 80; elbow[0] = elbow[1] = 110;
         hipY = 0.45f;
+    }
+    if (p.sprinting && moving) { lean += 9; arm[0] *= 1.3f; arm[1] = 30 + 30 * std::sin(ph); }   // sprint: lean in, pump the arms
+    if (p.exhaustT > 0 && !rolling) { lean += 14; headTilt += 12; arm[0] = -8; arm[1] = 12; elbow[0] = elbow[1] = 25; hipY -= 0.03f * (0.5f + 0.5f * std::sin(t * 9)); }   // panting
+    if (p.hanging) {                                           // hanging from a ledge: arms up, legs dangling and swaying
+        arm[0] = arm[1] = 174; elbow[0] = elbow[1] = 6;
+        thigh[0] = 10 + 8 * std::sin(t * 2.2f); thigh[1] = -4 + 6 * std::sin(t * 2.2f + 1); knee[0] = 18; knee[1] = 26;
+        lean = 0; headTilt = -10; twist = 0; hipY = 0.55f;
+    } else if (p.pullT > 0) {                                  // pulling up: knee up, pushing down with both arms
+        float k = p.pullT / 0.22f;
+        thigh[0] = 70 * k; knee[0] = 100 * k; thigh[1] = 20 * k; knee[1] = 40 * k;
+        arm[0] = arm[1] = 40 + 60 * k; elbow[0] = elbow[1] = 30; lean += 18 * k; hipY -= 0.08f * k;
     }
     if (hurt) { lean = -14; arm[0] = -40; arm[1] = -20; headTilt = 10; }
 
@@ -617,8 +647,40 @@ void Renderer::DrawArrows(const Game& g) {
 
 // ======================================================================== platforms: branch / treehouse ledge / shelf fungus
 namespace {
+void Moss(MB& mb, TreeMB& tm, Vector3 a, Vector3 b, float zc, int seed);
+// Buttress roots that grow out of the trunk and dive into the soil: they start inside the trunk (no seam), taper to a
+// point, follow the terrain under them and stop short of a drop, so none of them hang in the air.
+static void Buttresses(TreeMB& tm, Color bark, float tx, float tz, float trunkR, float ground, int n, int seed,
+                       const std::function<float(float)>& groundAt) {
+    for (int i = 0; i < n; ++i) {
+        float a = 6.2832f * (i + 0.35f * H(seed, i, 3)) / n;
+        Vector3 d = { std::cos(a), 0, std::sin(a) * 0.85f };
+        float reach = trunkR * (2.1f + 0.9f * H(seed, i, 4));
+        const float g0 = groundAt(tx);
+        for (float r = trunkR * 1.05f; r <= reach; r += 0.1f)       // stop before the ground falls away (step or pit edge)
+            if (groundAt(tx + d.x * r) < g0 - 0.25f) { reach = std::max(trunkR * 1.15f, r - 0.15f); break; }
+        const float rise = trunkR * (1.6f + 0.8f * H(seed, i, 5)), thick = trunkR * (0.42f + 0.12f * H(seed, i, 6));
+        const float wob = (H(seed, i, 7) - 0.5f) * 0.5f;
+        std::vector<Vector3> pts; std::vector<float> rad;
+        const int K = 8;
+        for (int k = 0; k <= K; ++k) {
+            float u = (float)k / K;
+            float dist = trunkR * 0.3f + (reach - trunkR * 0.3f) * std::pow(u, 0.75f);
+            float ang = a + wob * u * u;
+            Vector3 dd = { std::cos(ang), 0, std::sin(ang) * 0.85f };
+            float x = tx + dd.x * dist;
+            float gy = std::min(ground, groundAt(x));
+            if (gy < -5) gy = ground;
+            float y = gy + rise * std::pow(1.0f - u, 2.2f) - 0.08f - 0.3f * u * u;   // high on the trunk, sinking into the soil at the tip
+            pts.push_back({ x, y, tz + dd.z * dist });
+            rad.push_back(thick * std::pow(1.0f - u, 1.15f) + 0.025f);
+        }
+        Tube(tm.bark, pts, rad, 8, bark, 0.0f);
+    }
+}
+
 void BuildPlatformRun(MB& mb, TreeMB& tm, const Palette& pal, int xa, int xb, float top, float groundA, float groundB, float rowBottom, int seed,
-                      std::vector<Vector3>& glowsOut) {
+                      std::vector<Vector3>& glowsOut, const std::function<float(float, float)>& groundUnder) {
     (void)rowBottom;
     const float len = (float)(xb - xa), mid = (xa + xb) * 0.5f;
     float ground = std::min(groundA, groundB);
@@ -629,19 +691,25 @@ void BuildPlatformRun(MB& mb, TreeMB& tm, const Palette& pal, int xa, int xb, fl
 
     auto Trunk = [&](float tx, float tz, float r, float above) {
         std::vector<Vector3> pts; std::vector<float> rad;
+        const float ground = groundUnder(tx, r * 1.3f);              // the ground right under this trunk (ravine floor over a pit)
         float y0 = ground - 0.4f, y1 = top + above;
         for (int i = 0; i <= 6; ++i) {
             float t = i / 6.0f;
             pts.push_back({ tx + std::sin(t * 2.5f + seed) * 0.12f, y0 + (y1 - y0) * t, tz + std::cos(t * 2 + seed) * 0.06f });
             rad.push_back(r * (1.25f - 0.55f * t) * (i == 0 ? 1.2f : 1.0f));
         }
+        Vector3 last = pts.back();                                 // carry the trunk up into the crown and taper it to a point
+        pts.push_back({ last.x + 0.06f, y1 + 0.75f, tz }); rad.push_back(r * 0.4f);
+        pts.push_back({ last.x - 0.04f, y1 + 1.5f, tz - 0.05f }); rad.push_back(r * 0.06f);
         Tube(tm.bark, pts, rad, 10, bark, 0.0f);
-        for (int i = 0; i < 4; ++i) {                               // root flares
-            float a = 6.2832f * i / 4 + H(seed, i, 3);
-            Vector3 d = { std::cos(a), 0, std::sin(a) };
-            Tube(tm.bark, { { tx + d.x * r * 2.4f, ground - 0.05f, tz + d.z * r * 2.4f }, { tx + d.x * r * 0.9f, ground + 0.5f, tz + d.z * r * 0.9f } },
-                 { r * 0.35f, r * 0.5f }, 6, bark, 0.0f);
+        for (int k = 0; k < 3; ++k) {                              // forks spreading into the canopy
+            Vector3 a = pts[5], dir = { (k - 1) * 1.0f + (H(seed, k, 31) - 0.5f) * 0.4f, 1.0f, (H(seed, k, 32) - 0.5f) * 0.8f };
+            Vector3 m = { a.x + dir.x * 0.6f, a.y + 0.7f, a.z + dir.z * 0.4f }, e = { a.x + dir.x * 1.3f, a.y + 1.5f + 0.3f * H(seed, k, 33), a.z + dir.z * 0.8f };
+            Tube(tm.bark, { a, m, e }, { r * 0.38f, r * 0.24f, r * 0.05f }, 7, bark, 0.0f, 200);
+            LeafClump(tm.leaf, pal, e, 0.8f, 1.1f, 12, k % 2, e, 1.4f, seed + 10 + k, false);
         }
+        LeafClump(tm.leaf, pal, { pts[5].x, pts[5].y + 0.35f, tz + 0.35f }, 1.1f, 1.1f, 14, 0, { pts[5].x, y1 + 0.6f, tz }, 2.0f, seed + 20, false);   // hide the fork
+        Buttresses(tm, bark, tx, tz, r * 1.2f, ground, 5, seed, [&](float x) { return groundUnder(x, 0.02f); });
         Vector3 crown = { pts.back().x, y1 + 0.6f, tz };             // canopy over the platform
         LeafClump(tm.leaf, pal, crown, 1.5f, 1.4f, 30, H(seed, 5) < 0.5f ? 0 : 1, crown, 2.0f, seed, false);
         LeafClump(tm.leaf, pal, { crown.x + 1.2f, crown.y - 0.6f, crown.z + 0.3f }, 1.0f, 1.2f, 14, 1, crown, 2.0f, seed + 1, false);
@@ -649,7 +717,12 @@ void BuildPlatformRun(MB& mb, TreeMB& tm, const Palette& pal, int xa, int xb, fl
     };
 
     if (kind < 0.34f) {                                            // ---- thick mossy branch from a tree beside the path
-        const float side = H(seed, 8) < 0.5f ? -1.0f : 1.0f;
+        float side = H(seed, 8) < 0.5f ? -1.0f : 1.0f;
+        {                                                          // grow the tree from the side that has solid ground
+            float gl = groundUnder(xa - 0.45f, 0.55f), gr = groundUnder(xb + 0.45f, 0.55f);
+            if (side < 0 && gl < -5 && gr > -5) side = 1.0f;
+            else if (side > 0 && gr < -5 && gl > -5) side = -1.0f;
+        }
         const float tx = side < 0 ? xa - 0.45f : xb + 0.45f, tz = -1.3f, dir = -side;
         Trunk(tx, tz, 0.42f, 3.6f);
         const float far = side < 0 ? xb + 0.4f : xa - 0.4f;
@@ -670,21 +743,16 @@ void BuildPlatformRun(MB& mb, TreeMB& tm, const Palette& pal, int xa, int xb, fl
             Tube(tm.bark, { tip, e }, { 0.08f, 0.03f }, 5, bark, 0.0f, 200);
             LeafClump(tm.leaf, pal, e, 0.45f, 0.8f, 10, 0, e, 0.6f, seed * 3 + k, false);
         }
-        float x = pts[1].x, xEnd = pts.back().x;                    // irregular moss growth along the top, tufts and hanging moss
-        int i = 0;
-        while ((xEnd - x) * (xEnd > pts[1].x ? 1 : -1) > 0.1f && i < 40) {
-            float w = 0.12f + 0.25f * H(seed, i, 9);
-            if (H(seed, i, 17) < 0.7f)
-                Ellipsoid(mb, { x, top - 0.02f, -0.36f + 0.2f * (H(seed, i, 18) - 0.5f) }, { w, 0.035f + 0.02f * H(seed, i, 19), 0.1f + 0.08f * H(seed, i, 20) },
-                          Shade(Mix(pal.grass[2], Color{ 96, 110, 52, 255 }, H(seed, i, 21)), 0.8f + 0.25f * H(seed, i, 10)), 4, 9);
-            if (H(seed, i, 22) < 0.35f) GrassTuft(tm.leaf, { x, top - 0.02f, -0.3f }, 0.18f + 0.12f * H(seed, i, 23), 0.3f, 7, { 120, 150, 90, 255 }, H(seed, i, 24) * 3);
-            if (H(seed, i, 11) < 0.4f)
-                Blade2(mb, { x, top - 0.3f, -0.25f }, -(0.25f + 0.55f * H(seed, i, 12)), 0.03f, 0.025f, Shade(pal.grass[2], 0.65f), Shade(pal.grass[1], 0.75f));
-            x += (xEnd > pts[1].x ? 1 : -1) * (w * 1.2f + 0.15f * H(seed, i, 25));
-            ++i;
-        }
+        Moss(mb, tm, { pts[1].x, top - 0.03f, 0 }, { pts.back().x, top - 0.03f, 0 }, -0.36f, seed);   // irregular moss cushions, sprigs and hanging strands
+        for (int i = 0; i < 6; ++i)
+            if (H(seed, i, 11) < 0.5f) {
+                float x = pts[1].x + (pts.back().x - pts[1].x) * H(seed, i, 12);
+                Blade2(mb, { x, top - 0.3f, -0.25f }, -(0.25f + 0.55f * H(seed, i, 13)), 0.03f, 0.02f, Shade(pal.grass[2], 0.6f), Shade(pal.grass[1], 0.7f));
+            }
     } else if (kind < 0.67f) {                                     // ---- treehouse ledge built around a trunk
-        const float tx = mid + (H(seed, 8) - 0.5f) * len * 0.4f, tz = -2.05f;
+        float tx = mid + (H(seed, 8) - 0.5f) * len * 0.4f;
+        const float tz = -2.05f;
+        for (float c = xa + 0.5f; c < xb && groundUnder(tx, 0.62f) < -5; c += 1.0f) if (groundUnder(c, 0.62f) > -5) tx = c;   // trunk on solid ground if any
         Trunk(tx, tz, 0.48f, 4.0f);
         const Color wood = pal.wood;
         for (int b = 0; b < 5; ++b) {                              // deck boards with gaps and uneven ends
@@ -716,7 +784,9 @@ void BuildPlatformRun(MB& mb, TreeMB& tm, const Palette& pal, int xa, int xb, fl
         mb.BoxAt({ lp.x, lp.y - 0.12f, lp.z }, { 0.16f, 0.04f, 0.16f }, { 60, 50, 44, 255 });
         glowsOut.push_back(lp);
     } else {                                                       // ---- giant shelf fungus growing from a great trunk
-        const float tx = mid, tz = -2.0f;
+        float tx = mid;
+        const float tz = -2.0f;
+        for (float c = xa + 0.5f; c < xb && groundUnder(tx, 0.78f) < -5; c += 1.0f) if (groundUnder(c, 0.78f) > -5) tx = c;
         Trunk(tx, tz, 0.6f, 4.2f);
         auto Shelf = [&](float cx, float cy, float cz, float rx, float rz, int sd) {
             const int rows = 7, cols = 14;
@@ -747,4 +817,273 @@ void BuildPlatformRun(MB& mb, TreeMB& tm, const Palette& pal, int xa, int xb, fl
         if (ground < top - 2.2f) Shelf(tx + 0.1f, top - 1.6f, tz + 0.3f, 0.6f, 0.8f, seed + 3);
     }
 }
+
+// ======================================================================== climbing tree: giant trunk, zig-zag branches, nest on top
+void BuildClimbTree(MB& mb, TreeMB& tm, const Palette& pal, const world::Level& L, const world::ClimbTree& t, std::vector<MB>& crumbOut) {
+    const float hh = (float)L.h;
+    const float tx = t.cx + 0.5f, tz = -1.75f, crownY = hh - t.topRow + 2.6f;
+    auto GroundAt = [&](float x) { int c = (int)std::floor(x); return (c >= 0 && c < L.w && L.surf[c] >= 0) ? hh - L.surf[c] : -9.6f; };
+    float ground = hh - t.groundRow;                                  // lowest ground under the trunk, so it never floats
+    for (float x = tx - 0.9f; x <= tx + 0.9f; x += 0.3f) { float gq = GroundAt(x); if (gq > -5) ground = std::min(ground, gq); }
+    const int seed = t.cx * 977;
+    const Color bark = Shade(pal.trunk, 1.05f);
+    {   // trunk: thick, slightly twisting, tapering
+        std::vector<Vector3> pts; std::vector<float> rad;
+        for (int i = 0; i <= 12; ++i) {
+            float u = i / 12.0f;
+            pts.push_back({ tx + std::sin(u * 3.1f + seed) * 0.22f, ground - 0.5f + (crownY - ground + 0.5f) * u, tz + std::cos(u * 2.3f + seed) * 0.12f });
+            rad.push_back(0.85f * (1.0f - 0.5f * u) * (i == 0 ? 1.25f : 1.0f));
+        }
+        Vector3 last = pts.back();                                   // climbing tree: run on into the canopy and taper away
+        pts.push_back({ last.x + 0.08f, crownY + 1.1f, tz - 0.1f }); rad.push_back(0.18f);
+        pts.push_back({ last.x - 0.05f, crownY + 2.0f, tz - 0.2f }); rad.push_back(0.04f);
+        Tube(tm.bark, pts, rad, 14, bark, 0.0f);
+        for (int k = 0; k < 4; ++k) {                                 // big forks under the crown
+            Vector3 a = { last.x, crownY - 0.6f, tz }, dir = { (k < 2 ? -1.0f : 1.0f) * (0.8f + 0.5f * H(seed, k, 41)), 1.0f, (H(seed, k, 42) - 0.5f) * 0.8f };
+            Vector3 m = { a.x + dir.x * 0.8f, a.y + 0.8f, a.z + dir.z * 0.4f }, e = { a.x + dir.x * 1.8f, a.y + 1.7f + 0.4f * H(seed, k, 43), a.z + dir.z * 0.9f };
+            Tube(tm.bark, { a, m, e }, { 0.26f, 0.16f, 0.04f }, 8, bark, 0.0f, 200);
+            LeafClump(tm.leaf, pal, e, 1.1f, 1.3f, 16, k % 2, e, 1.8f, seed + 60 + k, false);
+        }
+        Buttresses(tm, bark, tx, tz, 0.95f, hh - t.groundRow, 7, seed, GroundAt);     // buttress roots
+        for (int i = 0; i < 14; ++i) {                                // ivy creeping up the trunk (thin vines with small leaf clusters)
+            float y0 = ground + 0.3f + (crownY - ground - 2.0f) * H(seed, i, 5), a0 = -1.1f + 2.2f * H(seed, i, 6);
+            std::vector<Vector3> vp; std::vector<float> vr;
+            for (int k = 0; k <= 4; ++k) {
+                float a = a0 + 0.35f * std::sin(k * 1.3f + i), rr = 0.85f * (1.0f - 0.5f * (y0 + k * 0.4f - ground) / (crownY - ground)) + 0.03f;
+                vp.push_back({ tx + std::sin(a) * rr, y0 + k * 0.4f, tz + std::cos(a) * rr }); vr.push_back(0.025f);
+            }
+            Tube(tm.bark, vp, vr, 4, Shade(pal.grass[2], 0.55f), 0.0f);
+            if (H(seed, i, 7) < 0.6f) LeafClump(tm.leaf, pal, vp[2], 0.25f, 0.35f, 4, 0, vp[2], 0.3f, seed + 50 + i, false);
+        }
+        Vector3 crown = { tx, crownY, tz - 0.3f };                    // canopy (behind the top branch, so the nest stays visible)
+        LeafClump(tm.leaf, pal, crown, 2.6f, 1.7f, 46, 1, crown, 3.2f, seed, false);
+        LeafClump(tm.leaf, pal, { tx - 2.2f, crownY - 0.8f, tz - 0.6f }, 1.6f, 1.5f, 22, 0, crown, 3.2f, seed + 1, false);
+        LeafClump(tm.leaf, pal, { tx + 2.2f, crownY - 0.6f, tz - 0.6f }, 1.6f, 1.5f, 22, 0, crown, 3.2f, seed + 2, false);
+        LeafClump(tm.leaf, pal, { tx, crownY + 1.4f, tz - 0.8f }, 1.8f, 1.6f, 22, 1, crown, 3.2f, seed + 3, false);
+    }
+    // branches: every platform run between the ground and the top row next to the trunk
+    for (int row = t.topRow; row < t.groundRow; ++row)
+        for (int x = t.cx - 7; x <= t.cx + 7; ++x) {
+            if (L.At(x, row) != world::Platform || L.At(x - 1, row) == world::Platform) continue;
+            int xe = x;
+            while (L.At(xe + 1, row) == world::Platform) ++xe;
+            int ci = -1;
+            for (size_t k = 0; k < L.crumbles.size(); ++k) if (L.crumbles[k].x0 == x && L.crumbles[k].row == row) ci = (int)k;
+            const bool rotten = ci >= 0;
+            MB& bm = rotten ? crumbOut[ci] : tm.bark;
+            const float top = hh - row, side = x > t.cx ? 1.0f : -1.0f;
+            const float far = side > 0 ? xe + 1.35f : x - 0.35f;
+            const int bs = seed + row * 31;
+            const Color bc = rotten ? Color{ 92, 78, 66, 255 } : bark;
+            std::vector<Vector3> pts; std::vector<float> rad;
+            pts.push_back({ tx + side * 0.35f, top - 0.55f, tz + 0.2f }); rad.push_back(0.34f);
+            const int n = 7;
+            for (int i = 0; i <= n; ++i) {
+                float u = (float)i / n, r = 0.27f - 0.13f * u;
+                float xx = tx + side * 0.75f + (far - tx - side * 0.75f) * u;
+                pts.push_back({ xx, top - r + 0.03f * std::sin(u * 4 + bs), -1.2f + 0.85f * std::min(1.0f, u * 2.5f) });
+                rad.push_back(r);
+            }
+            Tube(bm, pts, rad, 9, bc, 0.0f);
+            Vector3 tip = pts.back();
+            if (rotten) {                                              // dead twigs, a split in the wood, shelf of bracket fungus
+                for (int k = 0; k < 3; ++k)
+                    Tube(bm, { { tip.x - side * 0.3f * k, tip.y + 0.05f, tip.z }, { tip.x + side * (0.3f - 0.1f * k), tip.y + 0.45f + 0.15f * k, tip.z - 0.3f + 0.3f * k } }, { 0.05f, 0.015f }, 4, bc, 0.0f);
+                Vector3 mid = pts[pts.size() / 2];
+                bm.BoxAt({ mid.x, mid.y + 0.12f, mid.z + 0.05f }, { 0.5f, 0.025f, 0.05f }, { 40, 30, 24, 255 });
+                bm.BoxAt({ mid.x - side * 0.3f, mid.y - 0.12f, mid.z + 0.18f }, { 0.3f, 0.05f, 0.2f }, { 200, 170, 120, 255 });
+            } else {
+                for (int k = 0; k < 2; ++k) {                          // twigs + leaves at the tip
+                    Vector3 e = { tip.x + side * 0.6f, tip.y + 0.5f + 0.3f * k, tip.z - 0.5f + 0.9f * k };
+                    Tube(tm.bark, { tip, e }, { 0.08f, 0.03f }, 5, bark, 0.0f, 200);
+                    LeafClump(tm.leaf, pal, e, 0.5f, 0.85f, 12, k, e, 0.7f, bs + k, false);
+                }
+                Moss(mb, tm, { pts[2].x, top - 0.03f, 0 }, { tip.x, top - 0.03f, 0 }, -0.42f, bs);
+            }
+        }
+    {   // nest on the top branch: rings of woven twigs
+        Vector3 c = { t.cache.x / world::TILE, hh - t.topRow + 0.02f, -0.45f };
+        for (int layer = 0; layer < 3; ++layer)
+            for (int i = 0; i < 16; ++i) {
+                float a0 = 6.2832f * (i + 0.3f * layer) / 16, a1 = a0 + 0.62f;
+                float r = 0.42f + 0.08f * layer, y = c.y + 0.06f + 0.07f * layer;
+                Tube(tm.bark, { { c.x + std::cos(a0) * r, y + 0.03f * H(i, layer, 20), c.z + std::sin(a0) * r * 0.75f },
+                                { c.x + std::cos(a1) * r, y, c.z + std::sin(a1) * r * 0.75f } }, { 0.035f, 0.03f }, 4, Mix(bark, Color{ 170, 140, 90, 255 }, 0.4f * H(i, layer, 21)), 0.0f);
+            }
+        Ellipsoid(mb, { c.x, c.y + 0.07f, c.z }, { 0.4f, 0.05f, 0.3f }, { 92, 74, 50, 255 }, 4, 10);
+    }
+}
+
+// ======================================================================== moss, mushrooms, rocks
+// moss: irregular patches of tiny cushions along the top of a branch, a few sprigs, strands hanging underneath
+void Moss(MB& mb, TreeMB& tm, Vector3 a, Vector3 b, float zc, int seed) {
+    float len = std::fabs(b.x - a.x);
+    int n = (int)(len * 70);
+    for (int i = 0; i < n; ++i) {
+        float u = H(seed, i, 1), x = a.x + (b.x - a.x) * u, y = a.y + (b.y - a.y) * u;
+        float cover = VN(x * 2.6f, (float)(seed % 97), 77);
+        if (cover < 0.38f) continue;
+        float z = zc + (H(seed, i, 2) - 0.5f) * 0.36f * (0.5f + cover * 0.7f);
+        float r = 0.02f + 0.03f * H(seed, i, 3), hh = r * (0.6f + 0.6f * H(seed, i, 4)) * (0.6f + cover);   // small domed cushions
+        Color mc = Mix(Mix(Color{ 44, 64, 24, 255 }, Color{ 78, 104, 36, 255 }, H(seed, i, 5)), Color{ 112, 120, 52, 255 }, H(seed, i, 6) * 0.25f);
+        Ellipsoid(mb, { x, y, z }, { r, hh, r }, mc, 3, 6, Shade(mc, 0.7f));
+        if (H(seed, i, 7) < 0.16f) GrassTuft(tm.leaf, { x, y, z }, 0.05f + 0.05f * H(seed, i, 8), 0.09f, 7, { 76, 100, 44, 255 }, H(seed, i, 9) * 3);   // fuzzy sprigs
+        if (H(seed, i, 10) < 0.03f)
+            Blade2(mb, { x, y - 0.24f, z + 0.12f }, -(0.15f + 0.4f * H(seed, i, 11)), 0.02f, 0.012f, { 60, 82, 34, 255 }, { 110, 124, 56, 255 });
+    }
+}
+
+// mushroom cap: domed (or conical) top, rounded rim, gills underneath back to the stem
+void MushCap(MB& mb, Vector3 c, float R, float Hc, float stemR, Color top, Color gill, bool conical, int seed) {
+    const int rows = 8, cols = 14;
+    GridSurf(mb, rows, cols,
+        [&](int i, int j) {
+            float a = 6.2832f * j / cols, wob = 1.0f + 0.05f * std::sin(a * 3 + seed);
+            float r, y;
+            if (i <= 5) { float f = i / 5.0f; r = R * (conical ? f : std::sin(f * PI / 2)) * wob; y = conical ? Hc * std::pow(1 - f, 1.3f) : Hc * std::cos(f * PI / 2); }
+            else if (i == 6) { r = R * 0.98f * wob; y = -0.1f * Hc; }
+            else if (i == 7) { r = R * 0.55f; y = -0.16f * Hc; }
+            else { r = stemR; y = -0.12f * Hc; }
+            return Vector3{ c.x + std::cos(a) * r, c.y + y, c.z + std::sin(a) * r };
+        },
+        [&](int i, int) { return i <= 5 ? Mix(Shade(top, 0.82f), top, std::min(1.0f, i / 3.0f)) : gill; },
+        [&](int) { return Vector3{ c.x, c.y - Hc * 0.3f, c.z }; });
+}
+
+// kinds: 0 fly agaric, 1 bolete, 2 cluster of slender caps, 3 chanterelle, 4 giant colourful
+void BuildMushroom(MB& mb, Vector3 p, float s, int kind, int seed) {
+    const Color cream = { 232, 222, 200, 255 };
+    auto Stem = [&](Vector3 b, float h, float r0, float r1, Color c) {
+        std::vector<Vector3> pts; std::vector<float> rad;
+        for (int k = 0; k <= 4; ++k) { float t = k / 4.0f; pts.push_back({ b.x + 0.04f * h * std::sin(t * 2 + seed), b.y + h * t, b.z }); rad.push_back(r0 + (r1 - r0) * t); }
+        Tube(mb, pts, rad, 8, c, 0.0f);
+        return pts.back();
+    };
+    if (kind == 0) {                                         // fly agaric: red cap with white warts, skirt on the stem
+        float h = 0.55f * s;
+        Vector3 top = Stem(p, h, 0.09f * s, 0.06f * s, cream);
+        Ellipsoid(mb, { p.x, p.y + 0.05f * s, p.z }, { 0.12f * s, 0.07f * s, 0.12f * s }, cream, 5, 8);
+        Ellipsoid(mb, { top.x, top.y - 0.14f * s, top.z }, { 0.1f * s, 0.025f * s, 0.1f * s }, { 240, 234, 220, 255 }, 3, 10);
+        Color red = H(seed, 1) < 0.7f ? Color{ 205, 40, 34, 255 } : Color{ 232, 120, 30, 255 };
+        MushCap(mb, top, 0.3f * s, 0.18f * s, 0.06f * s, red, { 236, 226, 200, 255 }, false, seed);
+        for (int k = 0; k < 9; ++k) {
+            float a = H(seed, k, 2) * 6.28f, f = 0.2f + 0.65f * H(seed, k, 3);
+            float r = 0.3f * s * std::sin(f * PI / 2), y = 0.18f * s * std::cos(f * PI / 2);
+            Ellipsoid(mb, { top.x + std::cos(a) * r, top.y + y + 0.006f * s, top.z + std::sin(a) * r }, { 0.03f * s, 0.012f * s, 0.03f * s }, { 248, 246, 236, 255 }, 3, 6);
+        }
+    } else if (kind == 1) {                                  // bolete: fat stem, thick brown bun cap
+        float h = 0.32f * s;
+        Vector3 top = Stem(p, h, 0.12f * s, 0.1f * s, { 214, 196, 160, 255 });
+        Ellipsoid(mb, { p.x, p.y + 0.1f * s, p.z }, { 0.14f * s, 0.12f * s, 0.14f * s }, { 214, 196, 160, 255 }, 5, 8);
+        Color br = Mix(Color{ 120, 70, 36, 255 }, Color{ 160, 104, 52, 255 }, H(seed, 4));
+        MushCap(mb, top, 0.28f * s, 0.2f * s, 0.09f * s, br, { 210, 190, 90, 255 }, false, seed);
+    } else if (kind == 2) {                                  // cluster of slender pale bonnets
+        int n = 3 + (int)(H(seed, 5) * 4);
+        for (int k = 0; k < n; ++k) {
+            Vector3 b = { p.x + (H(seed, k, 6) - 0.5f) * 0.3f * s, p.y, p.z + (H(seed, k, 7) - 0.5f) * 0.3f * s };
+            float h = (0.25f + 0.35f * H(seed, k, 8)) * s;
+            Vector3 top = Stem(b, h, 0.025f * s, 0.018f * s, { 226, 214, 188, 255 });
+            MushCap(mb, top, (0.06f + 0.04f * H(seed, k, 9)) * s, 0.09f * s, 0.018f * s, Mix(Color{ 196, 160, 110, 255 }, Color{ 230, 214, 180, 255 }, H(seed, k, 10)),
+                    { 220, 206, 180, 255 }, true, seed + k);
+        }
+    } else if (kind == 3) {                                  // chanterelles: golden funnels with wavy rims
+        int n = 2 + (int)(H(seed, 11) * 3);
+        for (int k = 0; k < n; ++k) {
+            Vector3 b = { p.x + (H(seed, k, 12) - 0.5f) * 0.3f * s, p.y, p.z + (H(seed, k, 13) - 0.5f) * 0.3f * s };
+            float h = (0.12f + 0.1f * H(seed, k, 14)) * s;
+            Color gold = Mix(Color{ 238, 170, 40, 255 }, Color{ 250, 200, 80, 255 }, H(seed, k, 15));
+            Vector3 top = Stem(b, h, 0.03f * s, 0.06f * s, gold);
+            MushCap(mb, { top.x, top.y + 0.04f * s, top.z }, 0.11f * s, -0.04f * s, 0.05f * s, gold, Shade(gold, 0.85f), false, seed + k);   // inverted dome = funnel
+        }
+    } else {                                                 // giant colourful toadstool with spots, sometimes a smaller sibling
+        const Color vivid[6] = { { 150, 70, 200, 255 }, { 220, 60, 140, 255 }, { 40, 170, 170, 255 }, { 240, 130, 30, 255 }, { 70, 110, 220, 255 }, { 230, 200, 40, 255 } };
+        Color cap = vivid[(int)(H(seed, 16) * 6) % 6];
+        for (int k = 0; k < (H(seed, 17) < 0.5f ? 2 : 1); ++k) {
+            float ks = k ? 0.55f : 1.0f;
+            Vector3 b = { p.x + k * 0.45f * s, p.y, p.z + k * 0.2f * s };
+            float h = 0.75f * s * ks;
+            Vector3 top = Stem(b, h, 0.13f * s * ks, 0.09f * s * ks, cream);
+            MushCap(mb, top, 0.45f * s * ks, 0.26f * s * ks, 0.09f * s * ks, cap, Shade(cap, 1.35f), false, seed + k);
+            for (int q = 0; q < 12; ++q) {
+                float a = H(seed, q + k * 20, 18) * 6.28f, f = 0.15f + 0.7f * H(seed, q + k * 20, 19);
+                float r = 0.45f * s * ks * std::sin(f * PI / 2), y = 0.26f * s * ks * std::cos(f * PI / 2);
+                Ellipsoid(mb, { top.x + std::cos(a) * r, top.y + y + 0.006f * s, top.z + std::sin(a) * r }, { 0.04f * s * ks, 0.012f * s, 0.04f * s * ks }, { 250, 248, 236, 255 }, 3, 6);
+            }
+        }
+    }
+}
+
+// rocks: boulders, flat slabs, stone clusters and standing stones in several stone types, with moss and lichen
+void BuildRock(MB& mb, TreeMB& tm, const Palette& pal, Vector3 p, float s, int seed) {
+    const Color stones[5] = { { 150, 148, 140, 255 }, { 172, 150, 120, 255 }, { 92, 92, 98, 255 }, { 122, 130, 140, 255 }, { 140, 132, 118, 255 } };
+    Color base = Mix(stones[(int)(H(seed, 1) * 5) % 5], pal.rock, 0.3f);
+    float kind = H(seed, 2);
+    auto Rock = [&](Vector3 c, Vector3 r, int sd) {
+        mb.Blob(c, r, Shade(base, 0.9f + 0.2f * H(sd, 3)), 255, sd, 7, 12);
+        if (H(sd, 4) < 0.75f)                                 // moss cushion on the top
+            Ellipsoid(mb, { c.x + (H(sd, 5) - 0.5f) * r.x * 0.4f, c.y + r.y * 0.78f, c.z }, { r.x * (0.45f + 0.3f * H(sd, 6)), r.y * 0.22f, r.z * (0.45f + 0.3f * H(sd, 7)) },
+                      Mix(Color{ 70, 100, 36, 255 }, Color{ 118, 140, 56, 255 }, H(sd, 8)), 4, 8);
+        for (int k = 0; k < 4; ++k)                           // lichen spots on the front
+            if (H(sd, k, 9) < 0.6f)
+                Ellipsoid(mb, { c.x + (H(sd, k, 10) - 0.5f) * r.x * 1.2f, c.y + (H(sd, k, 11) - 0.3f) * r.y * 0.9f, c.z + r.z * 0.92f },
+                          { r.x * 0.12f, r.y * 0.1f, 0.01f }, H(sd, k, 12) < 0.5f ? Color{ 200, 196, 150, 255 } : Color{ 170, 180, 120, 255 }, 3, 6);
+    };
+    if (kind < 0.4f) {                                       // boulder with a couple of smaller stones
+        Rock({ p.x, p.y + 0.3f * s, p.z }, { 0.55f * s, 0.45f * s, 0.5f * s }, seed);
+        for (int k = 0; k < 2; ++k) if (H(seed, k, 13) < 0.7f)
+            Rock({ p.x + (k ? 1 : -1) * 0.55f * s, p.y + 0.1f * s, p.z + 0.2f * s }, { 0.2f * s, 0.16f * s, 0.18f * s }, seed + 7 + k);
+    } else if (kind < 0.65f) {                               // flat slabs
+        Rock({ p.x, p.y + 0.1f * s, p.z }, { 0.8f * s, 0.2f * s, 0.55f * s }, seed);
+        Rock({ p.x + 0.3f * s, p.y + 0.28f * s, p.z - 0.1f * s }, { 0.45f * s, 0.14f * s, 0.35f * s }, seed + 3);
+    } else if (kind < 0.85f) {                               // cluster of stones
+        int n = 3 + (int)(H(seed, 14) * 3);
+        for (int k = 0; k < n; ++k) {
+            float r = (0.14f + 0.16f * H(seed, k, 15)) * s;
+            Rock({ p.x + (H(seed, k, 16) - 0.5f) * 1.0f * s, p.y + r * 0.6f, p.z + (H(seed, k, 17) - 0.5f) * 0.6f * s }, { r * 1.2f, r, r }, seed + 11 + k);
+        }
+    } else {                                                 // standing stone
+        Rock({ p.x, p.y + 0.6f * s, p.z }, { 0.28f * s, 0.7f * s, 0.26f * s }, seed);
+        Rock({ p.x + 0.35f * s, p.y + 0.08f * s, p.z + 0.1f * s }, { 0.16f * s, 0.12f * s, 0.14f * s }, seed + 5);
+    }
+    for (int k = 0; k < 4; ++k)                               // grass growing around the base
+        GrassTuft(tm.leaf, { p.x + (H(seed, k, 18) - 0.5f) * 1.2f * s, p.y, p.z + 0.35f * s * (H(seed, k, 19) - 0.3f) }, 0.15f + 0.15f * H(seed, k, 20), 0.3f, 2,
+                  Shade(pal.grass[1], 1.3f), H(seed, k, 21) * 3);
+}
 } // namespace
+
+// ======================================================================== nest guardian: a hawk (body, head, hooked beak, two-part wings, fanned tail)
+void Renderer::DrawBird(const Game& g, const Enemy& e) {
+    Vector3 c = W(e.box.x + e.box.w / 2, e.box.y + e.box.h / 2, 0.15f);
+    const bool hurt = e.hurtT > 0, frozen = e.freezeT > 0;
+    const Color tint = hurt ? Color{ 255, 150, 150, 255 } : frozen ? Color{ 170, 210, 255, 255 } : WHITE;
+    auto T = [&](Color k) { return Color{ (unsigned char)(k.r * tint.r / 255), (unsigned char)(k.g * tint.g / 255), (unsigned char)(k.b * tint.b / 255), 255 }; };
+    const float t = g.time + e.orbitA;
+    float flap = 0, sweep = 0, pitch = 0;
+    if (frozen) flap = 0.1f;
+    else if (e.bstate == 2) { flap = 0.15f; sweep = 0.9f; pitch = -std::atan2(-e.vel.y, std::fabs(e.vel.x) + 1) * 0.8f; }   // dive: wings tucked
+    else if (e.bstate == 1) flap = 0.9f + 0.2f * std::sin(t * 14);                                                        // rear up, wings high
+    else flap = 0.55f * std::sin(t * (e.bstate == 3 ? 11.0f : 7.0f)) + 0.1f;                                                 // flapping / gliding
+    Matrix root = Mul(Mul(MatrixRotateZ(pitch), MatrixRotateY(e.facing > 0 ? 0 : PI)), Tz(c.x, c.y, c.z));
+    auto P = [&](Model& m, Matrix local, Color col, float em = 0) { Part(m, Mul(local, root), T(col), em); };
+    const Color brown = { 96, 66, 42, 255 }, dark = { 60, 42, 30, 255 }, cream = { 214, 196, 160, 255 }, rufous = { 168, 96, 52, 255 };
+    P(sphere, Mul(MatrixScale(0.56f, 0.26f, 0.27f), Tz(0, 0, 0)), brown);                                 // body
+    P(sphere, Mul(MatrixScale(0.42f, 0.2f, 0.22f), Tz(0.03f, -0.05f, 0)), cream);                           // streaked belly
+    for (int k = 0; k < 4; ++k) P(cube, Mul(MatrixScale(0.03f, 0.012f, 0.18f), Tz(-0.08f + k * 0.06f, -0.13f, 0)), dark);
+    P(sphere, Mul(MatrixScale(0.2f, 0.18f, 0.18f), Tz(0.31f, 0.08f, 0)), brown);                           // head
+    P(sphere, Mul(MatrixScale(0.14f, 0.1f, 0.19f), Tz(0.33f, 0.04f, 0)), cream);                           // pale cheeks
+    P(sphere, Mul(Mul(MatrixScale(0.13f, 0.05f, 0.05f), MatrixRotateZ(-0.35f)), Tz(0.43f, 0.06f, 0)), { 232, 190, 70, 255 });   // hooked beak
+    P(sphere, Mul(MatrixScale(0.04f, 0.04f, 0.04f), Tz(0.47f, 0.03f, 0)), { 40, 34, 30, 255 });
+    Color eyeC = e.bstate == 2 || e.bstate == 1 ? Color{ 255, 90, 40, 255 } : Color{ 255, 200, 60, 255 };
+    for (int sd = -1; sd <= 1; sd += 2) P(sphere, Mul(MatrixScale(0.035f, 0.035f, 0.035f), Tz(0.39f, 0.11f, sd * 0.075f)), eyeC, 1.4f);
+    P(cube, Mul(Mul(MatrixScale(0.3f, 0.025f, 0.2f), MatrixRotateZ(0.12f)), Tz(-0.4f, 0.02f, 0)), rufous);   // tail fan
+    for (int k = -1; k <= 1; ++k) P(cube, Mul(Mul(MatrixScale(0.04f, 0.028f, 0.2f), MatrixRotateZ(0.12f)), Tz(-0.48f + k * 0.0f, 0.02f, k * 0.06f)), dark);
+    for (int sd = -1; sd <= 1; sd += 2) {                                                                   // wings: inner + outer + primaries
+        Matrix shoulder = Mul(Mul(MatrixRotateY(-sd * sweep), MatrixRotateX(-sd * flap)), Tz(0.03f, 0.08f, sd * 0.11f));
+        P(cube, Mul(Mul(MatrixScale(0.28f, 0.03f, 0.38f), Tz(0, 0, sd * 0.19f)), shoulder), brown);
+        P(cube, Mul(Mul(MatrixScale(0.1f, 0.035f, 0.38f), Tz(0.1f, 0.01f, sd * 0.19f)), shoulder), dark);          // leading edge
+        Matrix elbow = Mul(Mul(MatrixRotateY(-sd * sweep * 0.6f), MatrixRotateX(-sd * flap * 0.7f)), Mul(Tz(0, 0, sd * 0.37f), shoulder));
+        P(cube, Mul(Mul(MatrixScale(0.22f, 0.025f, 0.32f), Tz(0, 0, sd * 0.16f)), elbow), brown);
+        for (int f = 0; f < 5; ++f)                                                                          // splayed primary feathers
+            P(cube, Mul(Mul(Mul(MatrixScale(0.04f, 0.015f, 0.22f), MatrixRotateY(sd * (0.25f - f * 0.12f))), Tz(0.08f - f * 0.045f, 0, sd * 0.4f)), elbow), f % 2 ? dark : Shade(brown, 0.8f));
+    }
+}

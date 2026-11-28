@@ -8,6 +8,7 @@ namespace world {
 constexpr int TILE    = 32;
 constexpr int CHUNK_W = 32;
 constexpr int CHUNK_H = 18;
+constexpr int SKY_ROWS = 12;   // extra open rows above the ground band (room for the climbing trees)
 
 enum Tile : uint8_t { Empty = 0, Solid = 1, Platform = 2 };
 
@@ -15,6 +16,8 @@ struct Vec { float x = 0, y = 0; };
 struct Box { float x = 0, y = 0, w = 0, h = 0; };
 
 struct Decor { float x, y, scale; int kind; };   // kind 0 = tree, 1 = bush, 2 = rock
+struct ClimbTree { int cx = 0, groundRow = 0, topRow = 0; Vec cache; };   // giant tree: trunk at column cx, zig-zag branches, treasure on the top branch
+struct Crumble { int x0 = 0, x1 = 0, row = 0; };                         // a rotten branch (platform tiles) that breaks shortly after you land on it
 
 struct Level {
     int depth = 1;
@@ -24,6 +27,8 @@ struct Level {
     std::vector<int> surf;          // top surface row per column, -1 = pit
     std::vector<Vec> spawns;        // wave markers (feet position)
     std::vector<Decor> decor;
+    std::vector<ClimbTree> climbs;
+    std::vector<Crumble> crumbles;
     Vec start, exit;                // feet positions
 
     uint8_t At(int x, int y) const {
