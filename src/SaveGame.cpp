@@ -1,0 +1,270 @@
+// Hollowroot - campfire saves (3 slots) and the save / load menus.
+// A campfire burns at the start of every depth: stand at it and press F to rest (full HP / mana / stamina) and save.
+// A save stores the run (seed + depth, so the level regenerates identically) and the hero's progression; loading
+// puts the hero back at that depth's campfire. Files: <exe dir>/saves/slotN.sav (plain key=value text).
+#include "Game.h"
+#include "Rpg.h"
+#include <cstdio>
+#include <cstring>
+#include <ctime>
+#include <fstream>
+#include <sstream>
+#include <string>
+#include <algorithm>
+#include <cmath>
+
+
+namespace {
+Vector2 VMouse() {                                           // mouse in virtual HUD coordinates
+    float sw = (float)GetScreenWidth(), sh = (float)GetScreenHeight(), s = std::min(sw / VW, sh / VH);
+    Vector2 m = GetMousePosition();
+    return { (m.x - (sw - VW * s) / 2) / s, (m.y - (sh - VH * s) / 2) / s };
+}
+constexpr int SAVE_VERSION = 1;
+std::string SaveDir() { return std::string(GetApplicationDirectory()) + "saves/"; }
+std::string SlotPath(int s) { return SaveDir() + "slot" + std::to_string(s + 1) + ".sav"; }
+Rectangle SlotRect(int i) { return { VW / 2.0f - 150, 112.0f + i * 50, 300, 42 }; }
+}
+
+void Game::PlaceCampfire() {
+    const float T = (float)world::TILE;
+    int col = std::clamp((int)(lvl.start.x / T) + 2, 0, lvl.w - 1);
+    while (col > 0 && lvl.surf[col] < 0) --col;
+    campfire = { col * T + 16, lvl.surf[col] * T };
+}
+
+bool Game::NearCampfire() const {
+    const float cx = pl.box.x + pl.box.w / 2;
+    return std::fabs(cx - campfire.x) < 46 && std::fabs(pl.box.y + pl.box.h - campfire.y) < 24 && pl.onGround;
+}
+
+void Game::RefreshSlots() {
+    for (int s = 0; s < NSLOT; ++s) {
+        SlotInfo& si = slots[s];
+        si = SlotInfo{};
+        std::ifstream f(SlotPath(s));
+        if (!f) continue;
+        std::string line;
+        while (std::getline(f, line)) {
+            auto eq = line.find('=');
+            if (eq == std::string::npos) continue;
+            std::string k = line.substr(0, eq), v = line.substr(eq + 1);
+            if (k == "level") si.level = std::atoi(v.c_str());
+            else if (k == "depth") si.depth = std::atoi(v.c_str());
+            else if (k == "kills") si.kills = std::atoi(v.c_str());
+            else if (k == "saved") si.when = v;
+            else if (k == "version") si.used = std::atoi(v.c_str()) >= 1;
+        }
+    }
+}
+
+bool Game::SaveSlot(int s) {
+    MakeDirectory(SaveDir().c_str());
+    std::ofstream f(SlotPath(s), std::ios::trunc);
+    if (!f) return false;
+    char when[32] = "?";
+    std::time_t now = std::time(nullptr);
+    if (std::tm* t = std::localtime(&now)) std::strftime(when, sizeof when, "%Y-%m-%d %H:%M", t);
+    f << "version=" << SAVE_VERSION << "\n" << "saved=" << when << "\n"
+      << "seed=" << runSeed << "\n" << "depth=" << depth << "\n" << "kills=" << kills << "\n"
+      << "level=" << pl.level << "\n" << "xp=" << pl.xp << "\n" << "attrPoints=" << pl.attrPoints << "\n" << "skillPoints=" << pl.skillPoints << "\n"
+      << "str=" << pl.st.str << "\n" << "dex=" << pl.st.dex << "\n" << "int=" << pl.st.intl << "\n" << "vit=" << pl.st.vit << "\n" << "agi=" << pl.st.agi << "\n";
+    for (int i = 0; i < NSPELL; ++i) f << "spell" << i << "=" << pl.spellRank[i] << "\n";
+    f << "keys=";
+    for (int i = 0; i < NSPELL; ++i) f << pl.slot[i];
+    f << "\n";
+    f.flush();
+    const bool ok = (bool)f;
+    RefreshSlots();
+    return ok;
+}
+
+bool Game::LoadSlot(int s) {
+    std::ifstream f(SlotPath(s));
+    if (!f) return false;
+    std::string line;
+    int ver = 0, d = 1;
+    uint32_t seed = 1;
+    Player np;                                                   // fresh hero, then apply the saved progression
+    while (std::getline(f, line)) {
+        auto eq = line.find('=');
+        if (eq == std::string::npos) continue;
+        std::string k = line.substr(0, eq);
+        long v = std::strtol(line.c_str() + eq + 1, nullptr, 10);
+        if (k == "version") ver = (int)v;
+        else if (k == "seed") seed = (uint32_t)std::strtoul(line.c_str() + eq + 1, nullptr, 10);
+        else if (k == "depth") d = std::max(1, (int)v);
+        else if (k == "kills") kills = (int)v;
+        else if (k == "level") np.level = std::max(1, (int)v);
+        else if (k == "xp") np.xp = std::max(0, (int)v);
+        else if (k == "attrPoints") np.attrPoints = std::max(0, (int)v);
+        else if (k == "skillPoints") np.skillPoints = std::max(0, (int)v);
+        else if (k == "str") np.st.str = (int)v;
+        else if (k == "dex") np.st.dex = (int)v;
+        else if (k == "int") np.st.intl = (int)v;
+        else if (k == "vit") np.st.vit = (int)v;
+        else if (k == "agi") np.st.agi = (int)v;
+        else if (k == "keys") {                                   // spell order on keys 1-4 (must be a permutation)
+            std::string v = line.substr(eq + 1);
+            int sl[NSPELL]; bool seen[NSPELL] = {}, ok = v.size() >= (size_t)NSPELL;
+            for (int i = 0; ok && i < NSPELL; ++i) { sl[i] = v[i] - '0'; ok = sl[i] >= 0 && sl[i] < NSPELL && !seen[sl[i]]; if (ok) seen[sl[i]] = true; }
+            if (ok) for (int i = 0; i < NSPELL; ++i) np.slot[i] = sl[i];
+        }
+        else if (k.rfind("spell", 0) == 0 && k.size() == 6) { int i = k[5] - '0'; if (i >= 0 && i < NSPELL) np.spellRank[i] = std::clamp((int)v, 0, SPELL_MAX_RANK); }
+    }
+    if (ver < 1) return false;
+    pl = np;
+    pl.hp = pl.st.MaxHp(); pl.mana = pl.st.MaxMana(); pl.stamina = pl.st.MaxStamina();
+    runSeed = seed; lostXp = 0; msgT = 0;
+    EnterDepth(d);
+    state = State::Playing;
+    Notice(TextFormat("Loaded slot %d", s + 1), { 255, 200, 120, 255 });
+    return true;
+}
+
+void Game::OpenSlots(bool saving) {
+    RefreshSlots();
+    slotSaving = saving; slotConfirm = -1; slotFlash = 0;
+    if (slotSel < 0 || slotSel >= NSLOT) slotSel = 0;
+    if (!saving && !slots[slotSel].used) for (int s = 0; s < NSLOT; ++s) if (slots[s].used) { slotSel = s; break; }
+    slotReturn = state;
+    state = State::Slots;
+}
+
+void Game::UpdateSlots(float dt) {
+    slotFlash = std::max(0.0f, slotFlash - dt);
+    if (IsKeyPressed(KEY_ESCAPE) || IsKeyPressed(KEY_BACKSPACE)) { state = slotReturn; return; }
+    if (IsKeyPressed(KEY_UP) || IsKeyPressed(KEY_W)) { slotSel = (slotSel + NSLOT - 1) % NSLOT; slotConfirm = -1; }
+    if (IsKeyPressed(KEY_DOWN) || IsKeyPressed(KEY_S)) { slotSel = (slotSel + 1) % NSLOT; slotConfirm = -1; }
+    for (int k = 0; k < NSLOT; ++k) if (IsKeyPressed(KEY_ONE + k)) { slotSel = k; slotConfirm = -1; }
+    bool act = IsKeyPressed(KEY_ENTER) || IsKeyPressed(KEY_F) || IsKeyPressed(KEY_SPACE);
+    Vector2 m = VMouse();
+    for (int i = 0; i < NSLOT; ++i)
+        if (CheckCollisionPointRec(m, SlotRect(i))) {
+            if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) { if (slotSel != i) slotConfirm = -1; slotSel = i; act = true; }
+        }
+    if (!act) return;
+    if (slotSaving) {
+        if (slots[slotSel].used && slotConfirm != slotSel) { slotConfirm = slotSel; return; }   // overwrite needs a second press
+        if (SaveSlot(slotSel)) { Notice(TextFormat("Saved to slot %d", slotSel + 1), { 255, 200, 120, 255 }); state = State::Playing; }
+        else Notice("Could not write the save file", { 255, 90, 90, 255 });
+        slotConfirm = -1;
+    } else {
+        if (!slots[slotSel].used) { slotFlash = 0.4f; return; }
+        if (!LoadSlot(slotSel)) slotFlash = 0.4f;
+    }
+}
+
+void Game::DrawSlots() {
+    const Color gold = { 214, 176, 104, 255 }, ink = { 18, 16, 24, 240 }, text = { 226, 222, 210, 255 }, mute = { 150, 146, 150, 255 };
+    DrawRectangle(0, 0, VW, VH, { 0, 0, 0, 150 });
+    const char* title = slotSaving ? "REST & SAVE" : "LOAD GAME";
+    DrawRectangle(VW / 2 - 166, 64, 332, 274, ink);
+    DrawRectangleLines(VW / 2 - 166, 64, 332, 274, gold);
+    DrawText(title, VW / 2 - MeasureText(title, 20) / 2, 76, 20, gold);
+    if (slotSaving) {
+        const char* sub = "The fire restores you. Choose a slot.";
+        DrawText(sub, VW / 2 - MeasureText(sub, 10) / 2, 97, 10, mute);
+    }
+    for (int i = 0; i < NSLOT; ++i) {
+        Rectangle r = SlotRect(i);
+        const bool sel = i == slotSel;
+        const SlotInfo& si = slots[i];
+        DrawRectangleRec(r, sel ? Color{ 60, 46, 30, 255 } : Color{ 32, 28, 36, 255 });
+        DrawRectangleLinesEx(r, 1, sel ? gold : Color{ 80, 72, 70, 255 });
+        if (sel && slotFlash > 0) DrawRectangleRec(r, { 255, 60, 60, (unsigned char)(200 * slotFlash) });
+        DrawText(TextFormat("SLOT %d", i + 1), (int)r.x + 10, (int)r.y + 7, 10, sel ? gold : mute);
+        if (si.used) {
+            DrawText(TextFormat("Level %d   Depth %d   %d kills", si.level, si.depth, si.kills), (int)r.x + 10, (int)r.y + 22, 10, text);
+            DrawText(si.when.c_str(), (int)(r.x + r.width) - MeasureText(si.when.c_str(), 10) - 10, (int)r.y + 7, 10, mute);
+        } else DrawText("- empty -", (int)r.x + 10, (int)r.y + 22, 10, mute);
+        if (sel && slotSaving && slotConfirm == i)
+            DrawText("Overwrite? Press again", (int)(r.x + r.width) - MeasureText("Overwrite? Press again", 10) - 10, (int)r.y + 22, 10, { 255, 140, 90, 255 });
+    }
+    const char* help = slotSaving ? "UP/DOWN or 1-3 choose    ENTER / F save    ESC back" : "UP/DOWN or 1-3 choose    ENTER load    ESC back";
+    DrawText(help, VW / 2 - MeasureText(help, 10) / 2, 318, 10, mute);
+}
+
+bool Game::TestSaveLoad() {                                       // self-test: save a modified hero to a scratch slot, reload it
+    StartRun();
+    EnterDepth(3);
+    pl.level = 7; pl.xp = 123; pl.st.str = 9; pl.st.agi = 8; pl.spellRank[SP_FROST] = 2; pl.attrPoints = 4; pl.slot[0] = 2; pl.slot[2] = 0;
+    const uint32_t seed = runSeed;
+    const int s = 9;                                               // slot10.sav: never one of the player's 3 slots
+    if (!SaveSlot(s)) return false;
+    pl = Player{}; runSeed = 77; EnterDepth(1);
+    bool ok = LoadSlot(s) && runSeed == seed && depth == 3 && pl.level == 7 && pl.xp == 123 && pl.st.str == 9 && pl.st.agi == 8 &&
+              pl.spellRank[SP_FROST] == 2 && pl.attrPoints == 4 && pl.slot[0] == 2 && pl.slot[2] == 0 && pl.hp == pl.st.MaxHp() && state == State::Playing;
+    std::remove(SlotPath(s).c_str());
+    return ok;
+}
+
+bool Game::TestBranchDrop() {                                      // self-test: Down on a branch -> hang below it -> Down again -> fall through
+    StartRun();
+    const float T = (float)world::TILE;
+    int bx = -1, by = -1;
+    for (int x = 2; x < lvl.w - 2 && bx < 0; ++x) for (int y = 2; y < lvl.h - 3; ++y)
+        if (lvl.At(x, y) == world::Platform && lvl.At(x, y + 1) == world::Empty && lvl.At(x, y + 2) != world::Solid && lvl.At(x, y - 1) == world::Empty && lvl.At(x, y - 2) == world::Empty) { bx = x; by = y; break; }
+    if (bx < 0) return false;
+    enemies.clear();
+    pl.box.x = bx * T + T / 2 - pl.box.w / 2; pl.box.y = by * T - pl.box.h; pl.vel = {}; pl.onGround = true; pl.stamina = pl.st.MaxStamina();
+    Input none{}; forcedInput = &none;
+    UpdatePlayer(1.0f / 60);
+    Input down{}; down.down = true; down.downP = true;
+    forcedInput = &down; UpdatePlayer(1.0f / 60);
+    bool hung = pl.hanging && pl.hangUnder;
+    forcedInput = &none; for (int i = 0; i < 10; ++i) UpdatePlayer(1.0f / 60);
+    bool stillHung = pl.hanging;
+    forcedInput = &down; UpdatePlayer(1.0f / 60);
+    forcedInput = &none; for (int i = 0; i < 40; ++i) UpdatePlayer(1.0f / 60);
+    forcedInput = nullptr;
+    return hung && stillHung && !pl.hanging && pl.box.y > by * T + 4;
+}
+
+// ---- the fallen adventurer: placed in the lowest walkable spot of the depth (a dip, the bottom of a slope), away from
+//      the start, the exit, pits and climbing trees, half hidden in the undergrowth
+void Game::PlaceRemains() {
+    remainsOk = false; remainsFound = false;
+    const float T = (float)world::TILE;
+    int best = -1, bestRow = -1;
+    rpg::Rng r(runSeed * 31u + (uint32_t)depth * 977u);
+    for (int x = 14; x < lvl.w - 14; ++x) {
+        bool ok = true;
+        for (int k = -2; k <= 2 && ok; ++k) ok = lvl.surf[x + k] >= 0 && std::abs(lvl.surf[x + k] - lvl.surf[x]) <= 1;   // flat-ish, no pit edge
+        for (const auto& c : lvl.climbs) if (std::abs(c.cx - x) < 6) ok = false;
+        if (!ok || std::fabs(x * T - campfire.x) < 10 * T || std::fabs(x * T - lvl.exit.x) < 8 * T) continue;
+        bool platAbove = false;                                    // keep the spot open above (the player has to get there)
+        for (int y = lvl.surf[x] - 3; y < lvl.surf[x]; ++y) if (lvl.At(x, y) != world::Empty) platAbove = true;
+        if (platAbove) continue;
+        int row = lvl.surf[x];
+        if (row > bestRow || (row == bestRow && r.Chance(0.15f))) { bestRow = row; best = x; }
+    }
+    if (best < 0) return;
+    remains = { best * T + 16, bestRow * T };
+    remainsFacing = r.Chance(0.5f) ? 1.0f : -1.0f;
+    remainsOk = true;
+}
+
+bool Game::NearRemains() const {
+    if (!remainsOk || remainsFound) return false;
+    const float cx = pl.box.x + pl.box.w / 2;
+    return std::fabs(cx - remains.x) < 44 && std::fabs(pl.box.y + pl.box.h - remains.y) < 24 && pl.onGround;
+}
+
+void Game::SearchRemains() {
+    remainsFound = true;
+    const world::Vec at = { remains.x, remains.y - 14 };
+    const int xp = 50 + 35 * depth;
+    for (int k = 0; k < 6; ++k) { Orb o; o.pos = at; o.vel = { rng.Float(-130, 130), rng.Float(-300, -160) }; o.xp = xp / 6; orbs.push_back(o); }
+    // one keepsake: a spell scroll (new spell, or a rank the hero's level allows), else an attribute point, else restoration
+    const size_t before = scrolls.size();
+    if (rng.Chance(0.55f)) DropScroll({ at.x, at.y - 6 }, -1, true);
+    if (scrolls.size() > before) Notice("You search the fallen adventurer... a spell scroll!", SPELLS[scrolls.back().spell].col);
+    else if (rng.Chance(0.6f)) { pl.attrPoints += 1; Notice("You search the fallen adventurer... an old charm: +1 attribute point  [C]", { 255, 220, 120, 255 }); }
+    else {
+        pl.hp = pl.st.MaxHp(); pl.mana = pl.st.MaxMana();
+        Orb h; h.pos = at; h.vel = { 0, -240 }; h.heal = true; orbs.push_back(h);
+        Notice("You search the fallen adventurer... a healing draught", { 140, 255, 160, 255 });
+    }
+    Burst(at, { 255, 214, 110, 255 }, 26, 170);
+}

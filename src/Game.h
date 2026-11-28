@@ -4,6 +4,7 @@
 #include "World.h"
 #include "raylib.h"
 #include <string>
+#include <algorithm>
 #include <vector>
 
 constexpr int VW = 640, VH = 360;   // virtual resolution
@@ -13,8 +14,10 @@ constexpr int NSPELL = 4, SPELL_MAX_RANK = 5;
 enum Spell { SP_FIRE, SP_FROST, SP_LIGHTNING, SP_ROOT };
 struct SpellDef { const char* name; float cost, cooldown; Color col; };
 extern const SpellDef SPELLS[NSPELL];
+// balance: the hero level needed to hold each spell rank (rank 1 = just learn the spell)
+inline int SpellRankLevel(int rank) { static const int L[SPELL_MAX_RANK + 1] = { 0, 1, 3, 6, 10, 15 }; return L[std::clamp(rank, 0, SPELL_MAX_RANK)]; }
 
-enum class State { Title, Playing, Paused, CharPanel, Dead };
+enum class State { Title, Playing, Paused, CharPanel, Dead, Slots };   // Slots: save / load menu
 
 struct Player {
     world::Box box{ 0, 0, 18, 38 };
@@ -32,6 +35,8 @@ struct Player {
     world::Vec lastSafe;
     float mana = 50, spellCd[NSPELL] = {}, castT = 0;
     int spellRank[NSPELL] = {}, castSpell = -1;
+    int slot[NSPELL] = { 0, 1, 2, 3 };                     // key 1-4 -> spell (re-arranged on the character screen)
+    bool hangUnder = false;                                // hanging below a branch (Down on a branch) rather than at a ledge's side
     float peakY = 0, rollBuf = 0, novaT = 0;
     float exhaustT = 0;                                    // out of stamina: slow, no attacks / rolls / sprint / grabs
     bool sprinting = false, hanging = false;               // sprint (hold Shift), hanging from a ledge
@@ -52,15 +57,20 @@ struct Enemy {
     bool climbing = false, airPush = false;
     bool dealtHit = false;
     float slowT = 0, freezeT = 0, rootT = 0, burnT = 0, burnDps = 0, burnTick = 0;   // spell status effects
+    float stunT = 0, bleedT = 0, bleedDps = 0;              // rank 5: lightning stun, thorned roots bleed
     bool flying = false;                                      // the nest guardian bird
+    int kind = 0;                                             // 0 wolf, 1 goblin rock-thrower
+    float throwCd = 0;                                        // goblin: time until the next throw
     int home = -1, bstate = 0;                                // home = climbing tree index; bstate 0 circle, 1 wind-up, 2 dive, 3 return
     float orbitA = 0, bt = 0, bcd = 0;
 };
 
 struct Arrow    { world::Vec pos, vel; float life = 2.0f, dmg = 0, charge = 0; bool crit = false; bool alive = true, stuck = false; };
-struct Bolt     { world::Vec pos, vel; float life = 1.6f, dmg = 0; bool alive = true; };   // firebolt
+struct Rock     { world::Vec pos, vel; float life = 3.0f, dmg = 0, spin = 0; bool alive = true; };   // goblin's thrown rock
+struct Bolt     { world::Vec pos, vel; float life = 1.6f, dmg = 0; bool alive = true; int rank = 1; bool shard = false; };   // firebolt (shard: rank 3+ split ember)
 struct Scroll   { world::Vec pos, vel; int spell = 0; bool upgrade = false; float age = 0; bool alive = true; };
-struct SpellFx  { int id = 0, kind = 0; world::Vec a, b; float t = 0, life = 0.3f; std::vector<world::Vec> pts; };   // kind: Spell, or 4 = fire explosion
+struct SpellFx  { int id = 0, kind = 0; world::Vec a, b; float t = 0, life = 0.3f; std::vector<world::Vec> pts; int rank = 1; bool done = false; };
+enum FxKind { FX_EXPLODE = 4, FX_FIREFIELD = 5, FX_ICEFIELD = 6, FX_NOVA2 = 7 };   // kinds 0-3 are the spells themselves   // kind: Spell, or 4 = fire explosion
 struct GEvent   { int id = 0, type = 0; world::Vec pos; float dir = 0; Color col{}; };   // for the renderer's particle effects
 enum GEv { EV_HIT, EV_CRIT, EV_DEATH, EV_LAND, EV_ROLL, EV_BREAK, EV_JUMP };
 struct Orb      { world::Vec pos, vel; int xp = 0; bool heal = false; float age = 0; bool alive = true; };
@@ -82,6 +92,19 @@ public:
     bool ArrowJustFlying() const { for (const auto& a : arrows) if (!a.stuck && a.life < 1.88f && a.life > 1.8f) return true; return false; }
     float camLift = 0;                                          // extra upward camera offset (treetops, hawk fights)
     int statFalls = 0, statClimbs = 0, statClimbFails = 0, statStuck = 0;         // enemies that walked into pits on their own (should stay 0)
+    void DebugAtFire(int menu) {                                // test: stand by the campfire; 1 = save menu open, 2 = load menu
+        pl.box.x = campfire.x - 40; pl.box.y = campfire.y - pl.box.h - 1; pl.vel = {}; pl.facing = 1; cam = { pl.box.x, pl.box.y };
+        if (menu) OpenSlots(menu == 1);
+    }
+    void DebugRanks(int r) { for (int i = 0; i < NSPELL; ++i) pl.spellRank[i] = std::clamp(r, 1, SPELL_MAX_RANK); }
+    void DebugHangUnder() {                                     // test: hang below the branch the hero stands on
+        int fr = (int)((pl.box.y + pl.box.h + 1) / 32), cx = (int)((pl.box.x + pl.box.w / 2) / 32);
+        pl.hanging = true; pl.hangUnder = true; pl.hangCol = cx; pl.hangTop = fr * 32.0f; pl.box.y = pl.hangTop - 4; pl.vel = {};
+    }
+    void DebugGoblins(int n) { for (int i = 0; i < n; ++i) SpawnGoblin(pl.box.x + 200 + 70 * i, threat); for (auto& e : enemies) if (e.kind == 1) e.throwCd = 0.3f + 0.5f * (e.uid % 3); }
+    void DebugAtRemains(int search) { if (!remainsOk) return; pl.box.x = remains.x - 60 * remainsFacing - pl.box.w / 2; pl.box.y = remains.y - pl.box.h - 1; pl.vel = {}; pl.facing = remainsFacing > 0 ? 1 : -1; cam = { pl.box.x, pl.box.y }; enemies.erase(std::remove_if(enemies.begin(), enemies.end(), [](const Enemy& e) { return !e.flying; }), enemies.end()); if (search) SearchRemains(); }
+    void DebugSwapKeys() { std::swap(pl.slot[0], pl.slot[2]); }
+    void DebugNotice(const char* t) { Notice(t, { 255, 220, 120, 255 }); }
     void DebugStep(int k) {                                     // test: stand next to the k-th drop of 2+ rows (not a pit)
         for (int x = 4; x + 2 < lvl.w; ++x) {
             int a = lvl.surf[x], b = lvl.surf[x + 1];
@@ -104,12 +127,14 @@ public:
     }
     void DebugCast(int sp) { pl.spellCd[sp] = 0; pl.mana = pl.st.MaxMana(); CastSpell(sp); }
     bool allSpells = false, debugHoldBow = false;
-    bool TestLedgeGrab();                                 // self-test: fall past a ledge while holding toward it -> hang -> jump pulls up
+    bool TestLedgeGrab();
+    bool TestSaveLoad();
+    bool TestBranchDrop();                                 // self-test: fall past a ledge while holding toward it -> hang -> jump pulls up
     uint32_t fixedSeed = 0;   // debugHoldBow: tests hold the bow button    // --spells: start with every spell learned (testing)
     int statCasts[NSPELL] = {};
     void Sim(float seconds, int startDepth = 1);   // --sim: headless bot run, prints stats   // --shot: start a run next to the first wave (screenshot tests)
 private:
-    struct Input { bool left, right, down, jumpP, jumpH, attack, bow, roll; int spell = -1; bool bowHeld = false, sprint = false; };
+    struct Input { bool left, right, down, jumpP, jumpH, attack, bow, roll; int spell = -1; bool bowHeld = false, sprint = false, downP = false; };
     const Input* forcedInput = nullptr;                  // tests drive UpdatePlayer with fixed input
     Input BotInput(float dt);
     int LedgeAhead(const Enemy& e, int dir) const;
@@ -122,6 +147,9 @@ private:
     void UpdateWaves();
     void SpawnWolf(float x, float threat);
     void SpawnBird(int tree);
+    void SpawnGoblin(float x, float threat);
+    void UpdateGoblin(Enemy& e, float dt);
+    void UpdateRocks(float dt);
     Enemy* FindTarget(float range);                       // smart auto-aim: locked target, else the nearest enemy in front
     void CycleTarget();
     world::Vec ArrowVel(world::Vec from, float speed, const Enemy* t) const;
@@ -130,7 +158,7 @@ private:
     void CastSpell(int s);
     void ReleaseNova();
     void UpdateSpells(float dt);
-    void DropScroll(world::Vec at, int forceSpell = -1);
+    void DropScroll(world::Vec at, int forceSpell = -1, bool allowUpgrade = false);
     void UpdateClimbs(float dt);
     void SpendStamina(float c);
     void Notice(const std::string& s, Color c) { msg = s; msgCol = c; msgT = 3.0f; }
@@ -140,6 +168,26 @@ private:
     void Text(world::Vec p, const std::string& s, Color c);
 
     void DrawHud();
+    // ---- campfire saves (SaveGame.cpp)
+    static constexpr int NSLOT = 3;
+    struct SlotInfo { bool used = false; int level = 0, depth = 0, kills = 0; std::string when; };
+    SlotInfo slots[NSLOT];
+    int slotSel = 0, slotConfirm = -1; bool slotSaving = false; float slotFlash = 0; State slotReturn = State::Title;
+    world::Vec campfire;
+    // ---- a fallen adventurer's remains, once per depth, in the lowest spot; F searches them for treasure
+    world::Vec remains; bool remainsOk = false, remainsFound = false; float remainsFacing = 1;
+    void PlaceRemains();
+    bool NearRemains() const;
+    void SearchRemains();
+    void PlaceCampfire();
+    bool NearCampfire() const;
+    void RefreshSlots();
+    bool SaveSlot(int s);
+    bool LoadSlot(int s);
+    void OpenSlots(bool saving);
+    void UpdateSlots(float dt);
+    void DrawSlots();
+    float msgY = 132, msgTargetY = -1;                                       // on-screen notice line, moved away from the action
     void DrawCharPanel();
 
     State state = State::Title;
@@ -147,6 +195,7 @@ private:
     Player pl;
     std::vector<Enemy> enemies;
     std::vector<Arrow> arrows;
+    std::vector<Rock> rocks;
     std::vector<Orb> orbs;
     std::vector<Bolt> bolts;
     std::vector<Scroll> scrolls;
@@ -156,6 +205,7 @@ private:
     std::vector<bool> cacheOpen;                 // per lvl.climbs: treetop treasure taken
     int depthKills = 0, fxIds = 0, evIds = 0, uidNext = 0, lockUid = -1, curTarget = -1;
     std::vector<world::Vec> aimArc;
+    int panelDrag = -1; Vector2 panelDragFrom{};                 // character screen: spell card being dragged (slot index)
     int panelHover = -1; float panelFlash[9] = {};          // character screen: hovered card (0-4 attributes, 5-8 spells), click flash                       // predicted arrow path while drawing the bow
     std::vector<GEvent> events;
     void Event(int type, world::Vec p, float dir = 0, Color c = { 0, 0, 0, 0 }) {

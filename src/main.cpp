@@ -13,6 +13,8 @@ static int SelfTest() {
     int fails = 0;
     auto check = [&](bool ok, const char* what) { std::printf("[%s] %s\n", ok ? " OK " : "FAIL", what); if (!ok) ++fails; };
     check(rpg::XpToNext(1) == 100, "XP L1->2 = 100");
+    { Game bg; check(bg.TestBranchDrop(), "Branch: Down hangs below it, Down again drops through"); }
+    { Game sg; check(sg.TestSaveLoad(), "Save game: a saved run (seed, depth, level, stats, spells) loads back exactly"); }
     { Game lg; check(lg.TestLedgeGrab(), "Ledge grab: hang while falling past a branch, jump pulls up onto it"); }
     check(rpg::XpToNext(10) == 3981, "XP L10->11 = 3981");
     check(rpg::XpToNext(30) == 23088, "XP L30->31 = 23088");
@@ -128,11 +130,19 @@ int main(int argc, char** argv) {
     if (bake) { renderer.BakePoseRefs(game, "assets/pose_refs"); renderer.Unload(); CloseWindow(); return 0; }
     game.bot = botMode;
     if (perfFrames > 0) botMode = true;
+    for (int i = 1; i < argc; ++i) if (std::strcmp(argv[i], "--nobot") == 0) botMode = false;   // e.g. --seq without the bot playing
     game.bot = botMode;
-    if (shot || botMode) game.DebugStartAtWave(startDepth);
+    if (shot || botMode || seqStep > 0) game.DebugStartAtWave(startDepth);
     if (platK >= 0) game.DebugWarpToPlatform(platK);
     if (climbK >= 0) game.DebugWarpToClimb(climbK);
     for (int i = 1; i < argc; ++i) if (std::strcmp(argv[i], "--hang") == 0) game.DebugHang();
+    for (int i = 1; i < argc; ++i) if (std::strcmp(argv[i], "--hangunder") == 0) game.DebugHangUnder();
+    for (int i = 1; i + 1 < argc; ++i) if (std::strcmp(argv[i], "--goblins") == 0) game.DebugGoblins(std::atoi(argv[i + 1]));   // spawn N goblins ahead
+    for (int i = 1; i + 1 < argc; ++i) if (std::strcmp(argv[i], "--remains") == 0) game.DebugAtRemains(std::atoi(argv[i + 1]));   // stand by the fallen adventurer (1 = search)
+    for (int i = 1; i < argc; ++i) if (std::strcmp(argv[i], "--swapkeys") == 0) game.DebugSwapKeys();
+    for (int i = 1; i + 1 < argc; ++i) if (std::strcmp(argv[i], "--rank") == 0) game.DebugRanks(std::atoi(argv[i + 1]));     // all spells at rank N (with --spells)
+    for (int i = 1; i + 1 < argc; ++i) if (std::strcmp(argv[i], "--fire") == 0) game.DebugAtFire(std::atoi(argv[i + 1]));     // stand at the campfire (1 save menu, 2 load menu)
+    for (int i = 1; i + 1 < argc; ++i) if (std::strcmp(argv[i], "--notice") == 0) game.DebugNotice(argv[i + 1]);
     for (int i = 1; i + 1 < argc; ++i) if (std::strcmp(argv[i], "--step") == 0) game.DebugStep(std::atoi(argv[i + 1]));   // stand next to the k-th 2+ row drop
     double perfStart = 0, worst = 0;
     std::string spikes;

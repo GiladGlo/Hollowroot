@@ -152,12 +152,12 @@ Level Generate(uint32_t seed, int depth) {
 // cannot pass through their thickness (PLANK px at the top of the tile). The rest of the tile is open.
 constexpr float PLANK = 9.0f;
 
-void MoveAndCollide(const Level& L, Box& b, Vec& v, float dt, bool& onGround, bool /*dropThrough*/) {
+void MoveAndCollide(const Level& L, Box& b, Vec& v, float dt, bool& onGround, bool dropThrough) {
     const float T = (float)TILE;
     auto Blocks = [&](int tx, int ty, float top, float bottom) {         // does tile block the vertical span [top, bottom)?
         uint8_t t = L.At(tx, ty);
         if (t == Solid) return true;
-        if (t == Platform) return top < ty * T + PLANK && bottom > ty * T;
+        if (t == Platform) return !dropThrough && top < ty * T + PLANK && bottom > ty * T;
         return false;
     };
     // X axis
@@ -176,7 +176,7 @@ void MoveAndCollide(const Level& L, Box& b, Vec& v, float dt, bool& onGround, bo
         int ty = (int)std::floor((b.y + b.h - 0.01f) / T);
         for (int tx = tx0; tx <= tx1; ++tx) {
             uint8_t t = L.At(tx, ty);
-            if (t == Solid || (t == Platform && b.y + b.h - v.y * dt <= ty * T + PLANK)) {
+            if (t == Solid || (t == Platform && !dropThrough && b.y + b.h - v.y * dt <= ty * T + PLANK)) {
                 b.y = ty * T - b.h; v.y = 0; onGround = true; break;
             }
         }
@@ -185,7 +185,7 @@ void MoveAndCollide(const Level& L, Box& b, Vec& v, float dt, bool& onGround, bo
         for (int tx = tx0; tx <= tx1; ++tx) {
             uint8_t t = L.At(tx, ty);
             if (t == Solid) { b.y = (ty + 1) * T; v.y = 0; break; }
-            if (t == Platform && b.y < ty * T + PLANK) { b.y = ty * T + PLANK; v.y = 0; break; }   // head hits the planks
+            if (t == Platform && !dropThrough && b.y < ty * T + PLANK) { b.y = ty * T + PLANK; v.y = 0; break; }   // head hits the planks
         }
     }
 }

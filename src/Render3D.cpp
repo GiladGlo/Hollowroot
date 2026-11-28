@@ -12,6 +12,9 @@ namespace {
 
 constexpr float ZF = 1.0f;     // front edge of the walkable strip
 constexpr float ZB = -4.0f;    // back edge of the walkable strip
+// spell rank -> visual strength: 0 = a split ember, 1 = weakest .. 5 = strongest (6 = the frost nova's second wave)
+static float RankS(int r) { return r <= 0 ? 0.33f : 0.55f + 0.225f * (std::min(r, 5) - 1); }
+
 constexpr int   SHADOW_RES = 4096;
 
 // ------------------------------------------------------------------ shaders (embedded, GLSL 330)
@@ -825,6 +828,7 @@ void Renderer::Unload() {
     UnloadModel(capeModel);
     for (auto& m : heroM) UnloadModel(m);
     for (Rig* r : { &wolfRig, &hawkRig }) if (r->ok) { UnloadModel(r->m); r->ok = false; }
+    for (auto& m : goblinH.m) UnloadModel(m);
     UnloadTexture(leafTex); UnloadTexture(barkTex); UnloadTexture(groundTex); UnloadShader(groundSh);
     UnloadShader(foliageSh); UnloadShader(foliageDepth);
     UnloadModel(cube); UnloadModel(sphere); UnloadModel(ring);
@@ -844,7 +848,8 @@ namespace { void BuildPlatformRun(MB& mb, TreeMB& tm, const Palette& pal, int xa
                               const std::function<float(float, float)>& groundUnder);
             void BuildClimbTree(MB& mb, TreeMB& tm, const Palette& pal, const world::Level& L, const world::ClimbTree& t, std::vector<MB>& crumbOut);
             void BuildMushroom(MB& mb, Vector3 p, float s, int kind, int seed);
-            void BuildRock(MB& mb, TreeMB& tm, const Palette& pal, Vector3 p, float s, int seed); }
+            void BuildRock(MB& mb, TreeMB& tm, const Palette& pal, Vector3 p, float s, int seed);
+            void BuildRemains(MB& mb, Vector3 p, float dir, int seed); }
 
 static float xs_seed(int x, int side) { return x * 1.37f + side * 4.1f; }
 
@@ -1254,6 +1259,16 @@ void Renderer::Build(const Game& g) {
             else if (d.kind == 1) BushCards(tm.leaf, pal, { b.x, b.y, H(seed, 41) < 0.35f ? 0.72f : -1.8f - 1.2f * H(seed, 42) }, d.scale, seed);
             else BuildRock(mb, tm, pal, { b.x, b.y, -1.6f - 1.5f * H(seed, 43) - (d.scale > 1.5f ? 0.8f : 0.0f) }, d.scale, seed);
         }
+        // ---- the fallen adventurer (one per depth): slumped at the back of the strip, half hidden by a bush and ferns
+        if (g.remainsOk && (int)(g.remains.x / world::TILE) >= c0 && (int)(g.remains.x / world::TILE) < c1) {
+            Vector3 b = W(g.remains.x, g.remains.y, -1.15f);
+            const int sd = (int)g.remains.x * 7 + 3;
+            BuildRemains(mb, b, g.remainsFacing, sd);
+            BushCards(tm.leaf, pal, { b.x - 0.35f * g.remainsFacing, b.y, 0.15f }, 1.05f, sd + 1);
+            BushCards(tm.leaf, pal, { b.x + 0.85f * g.remainsFacing, b.y, -0.25f }, 0.8f, sd + 2);
+            Fern(mb, { b.x + 0.2f, b.y, -0.35f }, 0.8f, pal.leaf[1], sd + 3);
+            Fern(mb, { b.x - 0.9f, b.y, -0.55f }, 0.7f, pal.leaf[2], sd + 4);
+        }
         // ---- background forest (kept clear of the stream)
         for (int i = 0; i < 48; ++i) {
             int seed = ci * 1000 + i;
@@ -1365,6 +1380,7 @@ void Renderer::ApplyShader(Shader s) {
     if (capeModel.meshCount) capeModel.materials[0].shader = s;
     for (auto& m : heroM) for (int i = 0; i < m.materialCount; ++i) m.materials[i].shader = s;
     for (Rig* r : { &wolfRig, &hawkRig }) if (r->ok) for (int i = 0; i < r->m.materialCount; ++i) r->m.materials[i].shader = s;
+    for (auto& m : goblinH.m) for (int i = 0; i < m.materialCount; ++i) m.materials[i].shader = s;
     if (built) far.materials[0].shader = s;
     for (auto& m : chunks) m.materials[0].shader = s;
     for (auto& m : waterChunks) m.materials[0].shader = s;
@@ -1486,11 +1502,13 @@ void Renderer::SetupFrame(const Game& g) {
     lights.clear();
     if (g.state != State::Title) {
         lights.push_back({ Vector3Add(W(g.lvl.exit.x, g.lvl.exit.y), { 0, 1.1f, 0.6f }), 7.5f, { 0.65f, 0.4f, 1.0f }, 1.8f });
+        lights.push_back({ W(g.campfire.x, g.campfire.y - 20, 0.2f), 7.0f, { 1.0f, 0.6f, 0.25f },
+                           2.2f + 0.35f * std::sin(g.time * 17) + 0.2f * std::sin(g.time * 29) });   // flickering campfire
         Vector3 pp = W(g.pl.box.x + g.pl.box.w / 2, g.pl.box.y);
         lights.push_back({ Vector3Add(pp, { 0.3f, 0.4f, 1.2f }), 6.0f, { 1.0f, 0.75f, 0.45f }, 0.25f + 0.9f * night });
         for (const auto& b : g.bolts) {                       // flickering firelight that travels with the bolt
-            float fl = 0.8f + 0.2f * std::sin(g.time * 41 + b.pos.x) + 0.12f * std::sin(g.time * 67);
-            if (lights.size() < 12) lights.push_back({ W(b.pos.x, b.pos.y, 0.5f), 6.5f, { 1.0f, 0.5f, 0.15f }, 3.4f * fl });
+            float fl = 0.8f + 0.2f * std::sin(g.time * 41 + b.pos.x) + 0.12f * std::sin(g.time * 67), rs = RankS(b.shard ? 0 : b.rank);
+            if (lights.size() < 12) lights.push_back({ W(b.pos.x, b.pos.y, 0.5f), 4.0f + 2.5f * rs, { 1.0f, 0.45f + 0.1f * rs, 0.12f + 0.08f * rs }, 3.4f * fl * rs });
         }
         for (const auto& e : g.enemies)
             if (e.burnT > 0 && lights.size() < 12) lights.push_back({ W(e.box.x + e.box.w / 2, e.box.y, 0.5f), 3.5f, { 1.0f, 0.45f, 0.12f }, 1.6f + 0.4f * std::sin(g.time * 30 + e.box.x) });
@@ -1499,9 +1517,11 @@ void Renderer::SetupFrame(const Game& g) {
         for (const auto& f : g.fx) {
             if (lights.size() >= 14) break;
             float k = 1.0f - f.t / f.life;
-            if (f.kind == 4) lights.push_back({ W(f.a.x, f.a.y, 0.6f), 9.0f, { 1.0f, 0.55f, 0.2f }, 6.0f * k * k });
-            else if (f.kind == SP_FROST) lights.push_back({ W(f.a.x, f.a.y - 20, 0.6f), 11.0f, { 0.5f, 0.82f, 1.0f }, 5.5f * k });
-            else if (f.kind == SP_LIGHTNING && !f.pts.empty()) lights.push_back({ W(f.pts.back().x, f.pts.back().y, 0.5f), 8.0f, { 0.85f, 0.9f, 1.0f }, 3.0f * k });
+            const float rs = RankS(f.rank);
+            if (f.kind == FX_EXPLODE) lights.push_back({ W(f.a.x, f.a.y, 0.6f), 5.0f + 4.0f * rs, { 1.0f, 0.55f, 0.2f }, 6.0f * k * k * (0.5f + 0.5f * rs) });
+            else if (f.kind == SP_FROST) lights.push_back({ W(f.a.x, f.a.y - 20, 0.6f), 7.0f + 4.0f * rs, { 0.5f, 0.82f, 1.0f }, 4.5f * k * (0.6f + 0.4f * rs) });
+            else if (f.kind == SP_LIGHTNING && !f.pts.empty()) lights.push_back({ W(f.pts.back().x, f.pts.back().y, 0.5f), 5.0f + 3.0f * rs, { 0.85f, 0.9f, 1.0f }, 3.0f * k * rs });
+            else if (f.kind == FX_FIREFIELD) lights.push_back({ W(f.a.x, f.a.y - 12, 0.4f), 5.0f, { 1.0f, 0.5f, 0.15f }, (1.6f + 0.4f * std::sin(g.time * 23 + f.a.x)) * std::min(1.0f, k * 4) });
         }
         for (const auto& sc : g.scrolls)
             if (lights.size() < 14) { Color c = SPELLS[sc.spell].col; lights.push_back({ W(sc.pos.x, sc.pos.y - 10, 0.4f), 3.5f, { c.r / 255.0f, c.g / 255.0f, c.b / 255.0f }, 1.3f }); }
@@ -1622,11 +1642,13 @@ void Renderer::DrawWorld(const Game& g) {
     if (g.state == State::Title) return;
     for (const auto& e : g.enemies) {
         auto it = canim.find(e.uid);
-        if (useHero && it != canim.end() && it->second.cur >= 0 && (e.flying ? hawkRig.ok : wolfRig.ok)) {
+        if (useHero && e.kind == 0 && it != canim.end() && it->second.cur >= 0 && (e.flying ? hawkRig.ok : wolfRig.ok)) {
             if (e.flying) DrawHawkRig(g, e, it->second); else DrawWolfRig(g, e, it->second);
-        } else DrawWolf(g, e);
+        } else if (useHero && e.kind == 1 && goblinH.ok && it != canim.end() && it->second.cur >= 0) DrawGoblinRig(g, e, it->second);
+        else DrawWolf(g, e);
     }
     if (useHero) DrawCorpses(g);
+    DrawRocks(g);
     DrawPlayer(g);
     DrawArrows(g);
 }
@@ -1650,6 +1672,41 @@ void Renderer::DrawFx(const Game& g) {
         }
         glows.push_back({ pc, 1.6f, { 120, 70, 255, 70 } });
         glows.push_back({ pc, 0.9f, { 210, 180, 255, 90 } });
+        if (g.remainsOk) {                                    // the satchel by the outstretched hand: glints until searched, then lies open
+            const float d = g.remainsFacing;
+            Vector3 b = W(g.remains.x, g.remains.y, -1.15f);
+            Vector3 sat = { b.x + d * 0.1f, b.y + 0.07f, b.z + 0.72f };
+            if (!g.remainsFound) {
+                Part(sphere, Box({ 0.24f, 0.15f, 0.17f }, sat), { 104, 70, 40, 255 });
+                Part(sphere, Box({ 0.2f, 0.05f, 0.15f }, { sat.x, sat.y + 0.07f, sat.z }), { 86, 56, 32, 255 });          // flap
+                Part(sphere, Box({ 0.035f, 0.035f, 0.02f }, { sat.x, sat.y + 0.04f, sat.z + 0.085f }), { 200, 170, 80, 255 }, 0.4f);   // brass buckle
+                float tw = std::pow(std::max(0.0f, std::sin(g.time * 2.3f)), 10.0f);
+                glows.push_back({ { sat.x, sat.y + 0.12f, sat.z }, 0.25f + 0.25f * tw, { 255, 214, 120, (unsigned char)(40 + 120 * tw) } });
+                if (!shadowPass && FR(0, 1) < frameDt * 2) SpawnFlame({ sat.x + FR(-0.15f, 0.15f), sat.y + 0.1f, sat.z }, { 0, FR(0.2f, 0.4f), 0 }, FR(0.8f, 1.2f), 0.04f, 7, { 255, 220, 140, 255 });
+            } else {
+                Part(sphere, Box({ 0.26f, 0.06f, 0.2f }, { sat.x, sat.y - 0.04f, sat.z }), { 90, 60, 34, 255 });             // emptied, flattened
+                Part(sphere, Box({ 0.18f, 0.03f, 0.12f }, { sat.x + d * 0.18f, sat.y - 0.05f, sat.z + 0.1f }), { 80, 52, 30, 255 });   // flap thrown open
+            }
+        }
+        {   // campfire at the start of the depth (rest & save): stone ring, crossed logs, flames, smoke and embers
+            Vector3 cf = W(g.campfire.x, g.campfire.y, -0.35f);
+            for (int i = 0; i < 9; ++i) {
+                float a = i * 6.2832f / 9;
+                Part(sphere, Box({ 0.17f + 0.04f * H(i, 71), 0.12f, 0.15f }, { cf.x + std::cos(a) * 0.38f, cf.y + 0.04f, cf.z + std::sin(a) * 0.3f }), { 118, 112, 104, 255 });
+            }
+            for (int i = 0; i < 4; ++i) {
+                float a = i * 0.785f + 0.3f;
+                Matrix m = MatrixMultiply(MatrixMultiply(MatrixMultiply(MatrixScale(0.62f, 0.08f, 0.08f), MatrixRotateZ(0.32f)), MatrixRotateY(a)), MatrixTranslate(cf.x, cf.y + 0.1f, cf.z));
+                Part(cube, m, { 92, 60, 36, 255 });
+            }
+            Part(sphere, Box({ 0.3f, 0.06f, 0.24f }, { cf.x, cf.y + 0.05f, cf.z }), { 255, 120, 40, 255 }, 1.8f);    // glowing embers bed
+            const float fdt = std::min(frameDt, 1.0f / 30);
+            for (int i = 0, n = 1 + (int)(fdt * 60); i < n; ++i)
+                SpawnFlame({ cf.x + FR(-0.15f, 0.15f), cf.y + 0.12f, cf.z + FR(-0.1f, 0.1f) }, { FR(-0.1f, 0.1f), FR(0.7f, 1.3f), FR(-0.05f, 0.05f) }, FR(0.35f, 0.6f), FR(0.25f, 0.42f), 0);
+            if (FR(0, 1) < fdt * 6) SpawnFlame({ cf.x, cf.y + 0.7f, cf.z }, { FR(-0.1f, 0.1f), FR(0.4f, 0.7f), 0 }, FR(1.6f, 2.4f), FR(0.3f, 0.5f), 1);
+            if (FR(0, 1) < fdt * 8) SpawnFlame({ cf.x + FR(-0.2f, 0.2f), cf.y + 0.3f, cf.z }, { FR(-0.3f, 0.3f), FR(1.0f, 1.8f), FR(-0.1f, 0.1f) }, FR(0.8f, 1.4f), 0.04f, 3);
+            glows.push_back({ Vector3Add(cf, { 0, 0.45f, 0 }), 1.3f, { 255, 150, 60, (unsigned char)(60 + 20 * std::sin(g.time * 13)) } });
+        }
         for (int i = 0; i < 14; ++i) {
             float a = g.time * (1.2f + H(i, 1)) + i * 0.45f, r = 0.4f + 0.5f * H(i, 2);
             Vector3 q = { pc.x + std::cos(a) * r * 0.8f, pc.y + std::sin(a) * r * 1.2f, pc.z + 0.1f };
@@ -1680,81 +1737,112 @@ void Renderer::DrawFx(const Game& g) {
             Vector3 m = Vector3Lerp(a, b2, 0.5f);
             Part(sphere, MatrixMultiply(MatrixMultiply(MatrixScale(len * 1.7f + th, th * 2, th * 2), rot), MatrixTranslate(m.x, m.y, m.z)), c, em);   // overlapping: reads as one smooth root
         };
-        for (const auto& b : g.bolts) {
+        for (const auto& b : g.bolts) {                       // rank 1: a small ember-orange bolt .. rank 5: a white-hot comet with a long trail
             Vector3 p = W(b.pos.x, b.pos.y, 0.25f);
+            const float rs = RankS(b.shard ? 0 : b.rank), rk = b.shard ? 0.0f : (b.rank - 1) / 4.0f;
             float dir = b.vel.x < 0 ? -1.0f : 1.0f;
             const float travel = std::fabs(b.vel.x) / world::TILE * fdt;      // fill the whole distance moved this frame
-            int n = 3 + (int)(travel * 26);
+            int n = (int)((3 + travel * 26) * rs);
             for (int i = 0; i < n; ++i) {
                 float back = FR(0, travel + 0.1f);
                 SpawnFlame({ p.x - dir * back + FR(-0.05f, 0.05f), p.y + FR(-0.06f, 0.06f), p.z + FR(-0.06f, 0.06f) },
-                           { -dir * FR(0.8f, 2.0f), FR(0.2f, 0.9f), FR(-0.25f, 0.25f) }, FR(0.16f, 0.34f), FR(0.38f, 0.62f), 0);
+                           { -dir * FR(0.8f, 2.0f) * (0.7f + 0.5f * rk), FR(0.2f, 0.9f), FR(-0.25f, 0.25f) }, FR(0.16f, 0.34f) * (0.7f + 0.8f * rk), FR(0.38f, 0.62f) * rs, 0);
             }
-            if (FR(0, 1) < fdt * 22) SpawnFlame({ p.x - dir * 0.2f, p.y + 0.05f, p.z }, { -dir * 0.4f, FR(0.5f, 0.9f), FR(-0.1f, 0.1f) }, FR(0.7f, 1.1f), FR(0.25f, 0.4f), 1);
-            if (FR(0, 1) < fdt * 30) SpawnFlame(p, { -dir * FR(1, 3), FR(0.5f, 2.0f), FR(-1, 1) }, FR(0.3f, 0.6f), 0.06f, 2);
-            Part(sphere, Box({ 0.17f, 0.17f, 0.17f }, p), { 255, 246, 220, 255 }, 3.5f);     // white-hot heart
-            glows.push_back({ p, 1.1f, { 255, 110, 30, 80 } });
-            glows.push_back({ p, 0.45f, { 255, 230, 160, 150 } });
+            if (FR(0, 1) < fdt * 22 * rs) SpawnFlame({ p.x - dir * 0.2f, p.y + 0.05f, p.z }, { -dir * 0.4f, FR(0.5f, 0.9f), FR(-0.1f, 0.1f) }, FR(0.7f, 1.1f), FR(0.25f, 0.4f) * rs, 1);
+            if (FR(0, 1) < fdt * 30 * rs) SpawnFlame(p, { -dir * FR(1, 3), FR(0.5f, 2.0f), FR(-1, 1) }, FR(0.3f, 0.6f), 0.06f, 2);
+            Color heart = Mix(Color{ 255, 190, 110, 255 }, Color{ 250, 250, 255, 255 }, rk);   // hotter = whiter
+            Part(sphere, Box({ 0.17f * rs, 0.17f * rs, 0.17f * rs }, p), heart, 2.5f + 1.5f * rk);
+            glows.push_back({ p, 1.1f * rs, { 255, (unsigned char)(90 + 40 * rk), (unsigned char)(25 + 30 * rk), (unsigned char)(60 + 40 * rk) } });
+            glows.push_back({ p, 0.45f * rs, { 255, 230, 160, 150 } });
+            if (rk >= 0.99f) glows.push_back({ p, 0.3f, { 200, 220, 255, 170 } });               // rank 5: a blue-white core
+        }
+        for (const auto& e : g.enemies) {                     // rank-5 status effects: crackling stun, bleeding thorns
+            if (!e.alive) continue;
+            Vector3 ec = W(e.box.x + e.box.w / 2, e.box.y + e.box.h * 0.4f, 0.3f);
+            if (e.stunT > 0) {
+                if (FR(0, 1) < fdt * 30) SpawnFlame(Vector3Add(ec, { FR(-0.3f, 0.3f), FR(-0.2f, 0.3f), FR(-0.2f, 0.2f) }), { FR(-1.5f, 1.5f), FR(0, 2.0f), FR(-1, 1) }, FR(0.15f, 0.3f), 0.04f, 2, { 220, 235, 255, 255 });
+                glows.push_back({ ec, 0.4f, { 200, 220, 255, (unsigned char)(25 + 20 * std::sin(g.time * 40)) } });
+            }
+            if (e.bleedT > 0 && FR(0, 1) < fdt * 8) SpawnFlame(ec, { FR(-0.5f, 0.5f), FR(0.2f, 0.8f), FR(-0.3f, 0.3f) }, FR(0.5f, 0.8f), 0.04f, 6, { 150, 20, 20, 255 });
         }
         for (const auto& f : g.fx)
             if (f.id > lastFxId) {
-                if (f.kind == 4) {                                    // explosion: fireball, sparks, rolling smoke
+                if (f.kind == FX_EXPLODE) {                           // explosion: fireball, sparks, rolling smoke (scaled by rank)
                     Vector3 p = W(f.a.x, f.a.y, 0.3f);
-                    for (int i = 0; i < 22; ++i) {
+                    const float rs = RankS(f.rank);
+                    auto N = [&](int base) { return std::max(1, (int)(base * rs)); };
+                    for (int i = 0; i < N(22); ++i) {
                         Vector3 d = Vector3Normalize({ FR(-1, 1), FR(-0.6f, 1), FR(-1, 1) });
-                        float sp = FR(1.5f, 4.5f);
-                        SpawnFlame(Vector3Add(p, Vector3Scale(d, 0.15f)), Vector3Scale(d, sp), FR(0.3f, 0.6f), FR(0.35f, 0.65f), 0);
+                        float sp = FR(1.5f, 4.5f) * rs;
+                        SpawnFlame(Vector3Add(p, Vector3Scale(d, 0.15f)), Vector3Scale(d, sp), FR(0.3f, 0.6f) * (0.6f + 0.4f * rs), FR(0.35f, 0.65f) * rs, 0);
                     }
-                    for (int i = 0; i < 26; ++i) SpawnFlame(p, { FR(-5, 5), FR(1, 6), FR(-3, 3) }, FR(0.4f, 0.9f), FR(0.05f, 0.08f), 2);
-                    for (int i = 0; i < 14; ++i) SpawnFlame(Vector3Add(p, { FR(-0.3f, 0.3f), FR(0, 0.3f), FR(-0.3f, 0.3f) }), { FR(-0.6f, 0.6f), FR(0.6f, 1.4f), FR(-0.4f, 0.4f) }, FR(1.0f, 1.7f), FR(0.5f, 0.8f), 1);
-                    for (int i = 0; i < 10; ++i) SpawnFlame(Vector3Add(p, { FR(-0.4f, 0.4f), FR(0.1f, 0.5f), FR(-0.3f, 0.3f) }), { FR(-0.3f, 0.3f), FR(0.25f, 0.6f), FR(-0.2f, 0.2f) }, FR(2.6f, 4.0f), FR(0.7f, 1.1f), 1);   // lingering smoke
-                    for (int i = 0; i < 22; ++i) SpawnFlame(p, { FR(-3.5f, 3.5f), FR(1.5f, 5.0f), FR(-2, 2) }, FR(1.4f, 2.6f), FR(0.05f, 0.09f), 3);                         // bouncing embers
+                    if (f.rank >= 4)                                  // rising mushroom column
+                        for (int i = 0; i < 10 * (f.rank - 3); ++i) SpawnFlame(Vector3Add(p, { FR(-0.2f, 0.2f), FR(0, 0.3f), FR(-0.2f, 0.2f) }), { FR(-0.4f, 0.4f), FR(2.5f, 4.0f), FR(-0.2f, 0.2f) }, FR(0.5f, 0.8f), FR(0.5f, 0.8f), 0);
+                    for (int i = 0; i < N(26); ++i) SpawnFlame(p, { FR(-5, 5) * rs, FR(1, 6) * rs, FR(-3, 3) }, FR(0.4f, 0.9f), FR(0.05f, 0.08f), 2);
+                    for (int i = 0; i < N(14); ++i) SpawnFlame(Vector3Add(p, { FR(-0.3f, 0.3f), FR(0, 0.3f), FR(-0.3f, 0.3f) }), { FR(-0.6f, 0.6f), FR(0.6f, 1.4f) * rs, FR(-0.4f, 0.4f) }, FR(1.0f, 1.7f), FR(0.5f, 0.8f) * rs, 1);
+                    for (int i = 0; i < N(10); ++i) SpawnFlame(Vector3Add(p, { FR(-0.4f, 0.4f), FR(0.1f, 0.5f), FR(-0.3f, 0.3f) }), { FR(-0.3f, 0.3f), FR(0.25f, 0.6f), FR(-0.2f, 0.2f) }, FR(2.6f, 4.0f), FR(0.7f, 1.1f) * rs, 1);   // lingering smoke
+                    for (int i = 0; i < N(22); ++i) SpawnFlame(p, { FR(-3.5f, 3.5f) * rs, FR(1.5f, 5.0f) * rs, FR(-2, 2) }, FR(1.4f, 2.6f), FR(0.05f, 0.09f), 3);                         // bouncing embers
                     float gy = GroundAt(g, p.x, 0.0f);
                     bool nearGround = gy > -50 && p.y - gy < 1.6f;
-                    for (int i = 0; i < 16; ++i) {                                     // debris: dirt clods, grass, bark
+                    for (int i = 0; i < N(16); ++i) {                                  // debris: dirt clods, grass, bark
                         Color dc = i % 3 == 0 ? Color{ 96, 132, 52, 255 } : i % 3 == 1 ? Color{ 92, 66, 44, 255 } : Color{ 120, 96, 70, 255 };
                         SpawnFlame(Vector3Add(p, { FR(-0.2f, 0.2f), FR(-0.1f, 0.2f), FR(-0.2f, 0.2f) }), { FR(-3.5f, 3.5f), FR(2.0f, 6.0f), FR(-2.0f, 2.0f) }, FR(1.6f, 2.6f), FR(0.05f, 0.12f), 4, dc);
                     }
-                    if (nearGround) {
-                        for (int i = 0; i < 18; ++i) {                                 // dust ring along the ground
+                    if (nearGround && f.rank > 0) {
+                        for (int i = 0; i < N(18); ++i) {                              // dust ring along the ground
                             float a = 6.2832f * i / 18;
                             SpawnFlame({ p.x + std::cos(a) * 0.3f, gy + 0.15f, p.z + std::sin(a) * 0.3f }, { std::cos(a) * FR(2.5f, 3.5f), 0.25f, std::sin(a) * FR(1.5f, 2.5f) }, FR(0.7f, 1.1f), FR(0.35f, 0.5f), 5, { 150, 128, 100, 255 });
                         }
-                        scorches.push_back({ { p.x, gy + 0.012f, std::clamp(p.z, ZB + 0.6f, ZF - 0.2f) }, FR(0.8f, 1.1f), 0 });
+                        scorches.push_back({ { p.x, gy + 0.012f, std::clamp(p.z, ZB + 0.6f, ZF - 0.2f) }, FR(0.8f, 1.1f) * (0.5f + 0.5f * rs), 0 });
                         if (scorches.size() > 24) scorches.erase(scorches.begin());
                     }
-                    heat.push_back({ p, 1.0f, 0 });
+                    heat.push_back({ p, rs, 0 });
+                }
+                if (f.kind == FX_FIREFIELD) {                         // burning ground: a wide scorch under the flames
+                    Vector3 q = W(f.a.x, f.a.y, -0.5f);
+                    float gy = GroundAt(g, q.x, q.z);
+                    if (gy > -50) { scorches.push_back({ { q.x, gy + 0.013f, q.z }, f.b.x / world::TILE * 1.3f, 0 }); if (scorches.size() > 24) scorches.erase(scorches.begin()); }
+                }
+                if (f.kind == FX_ICEFIELD) {                          // frozen ground: wide frost decals
+                    Vector3 c = W(f.a.x, f.a.y, 0);
+                    float R = f.b.x / world::TILE;
+                    for (int i = 0; i < 10; ++i) frosts.push_back({ { c.x + FR(-R, R) * 0.9f, 0, std::clamp(c.z + FR(-1.4f, 0.6f), ZB + 0.3f, ZF - 0.1f) }, FR(0.7f, 1.1f), -2.5f });
+                    for (auto& fr : frosts) if (fr.p.y == 0) { float gy = GroundAt(g, fr.p.x, fr.p.z); fr.p.y = gy > -50 ? gy + 0.016f : -999; }
+                    frosts.erase(std::remove_if(frosts.begin(), frosts.end(), [](const Scorch& fr) { return fr.p.y < -500; }), frosts.end());
                 }
                 if (f.kind == SP_FROST) {                             // ice crystals erupt in a ring, cold shockwave, frost on the ground, blizzard
                     Vector3 c = W(f.a.x, f.a.y, 0);
                     float R = f.b.x / world::TILE;
-                    for (int i = 0; i < 30; ++i) {
-                        float a = 6.2832f * i / 30 + FR(-0.1f, 0.1f), rad = R * (0.45f + 0.55f * std::sqrt(FR(0, 1)));
+                    const float rs = RankS(f.rank), hs = f.rank >= 6 ? 0.6f : 0.55f + 0.1f * (f.rank - 1);   // crystal height: short at rank 1, tall at rank 5
+                    const int nc = f.rank >= 6 ? 22 : 10 + 4 * f.rank;
+                    for (int i = 0; i < nc; ++i) {
+                        float a = 6.2832f * i / nc + FR(-0.1f, 0.1f), rad = R * (0.45f + 0.55f * std::sqrt(FR(0, 1)));
                         float x = c.x + std::cos(a) * rad, z = std::clamp(c.z + std::sin(a) * rad * 0.55f, ZB + 0.3f, ZF - 0.05f);
                         float gy = GroundAt(g, x, z);
                         if (gy < -50 || std::fabs(gy - c.y) > 1.5f) continue;
                         float big = rad / R;
-                        crystals.push_back({ { x, gy - 0.05f, z }, (0.35f + 0.75f * big) * FR(0.7f, 1.2f), FR(0.07f, 0.15f) * (0.7f + big * 0.5f),
+                        crystals.push_back({ { x, gy - 0.05f, z }, (0.35f + 0.75f * big) * FR(0.7f, 1.2f) * hs, FR(0.07f, 0.15f) * (0.7f + big * 0.5f) * (0.7f + 0.3f * rs),
                                              std::sin(a) * FR(0.2f, 0.5f), -std::cos(a) * FR(0.3f, 0.6f), FR(0, 6.28f), FR(-0.05f, 0.04f), FR(1.1f, 1.6f) });
                     }
-                    for (int i = 0; i < 5; ++i)                       // a few tall spikes close around the caster
+                    for (int i = 0; i < (f.rank >= 6 ? 0 : f.rank); ++i)   // tall spikes close around the caster: one per rank
                         crystals.push_back({ { c.x + FR(-0.7f, 0.7f), c.y - 0.05f, std::clamp(c.z + FR(-0.6f, -0.2f), ZB + 0.3f, ZF) }, FR(0.6f, 1.0f), FR(0.1f, 0.16f), FR(-0.3f, 0.3f), FR(-0.3f, 0.3f), FR(0, 6.28f), FR(-0.08f, 0.0f), FR(1.2f, 1.6f) });
-                    for (int i = 0; i < 36; ++i) {                    // rolling cold mist shockwave
-                        float a = 6.2832f * i / 36;
+                    const int nm = (int)(36 * rs);
+                    for (int i = 0; i < nm; ++i) {                    // rolling cold mist shockwave
+                        float a = 6.2832f * i / nm;
                         SpawnFlame({ c.x + std::cos(a) * 0.3f, c.y + FR(0.05f, 0.3f), c.z + std::sin(a) * 0.2f }, { std::cos(a) * FR(4.5f, 6.5f), FR(0.1f, 0.5f), std::sin(a) * FR(2.0f, 3.0f) },
                                    FR(0.6f, 0.95f), FR(0.3f, 0.5f), 5, { 180, 210, 245, 255 });
                     }
-                    for (int i = 0; i < 36; ++i)                      // glittering ice dust
+                    for (int i = 0; i < (int)(36 * rs); ++i)          // glittering ice dust
                         SpawnFlame({ c.x + FR(-R, R), c.y + FR(0.1f, 1.2f), c.z + FR(-1.2f, 0.6f) }, { FR(-0.6f, 0.6f), FR(0.4f, 1.4f), FR(-0.3f, 0.3f) }, FR(0.8f, 1.6f), FR(0.05f, 0.09f), 7, { 210, 240, 255, 255 });
-                    for (int i = 0; i < 14; ++i)                      // frost spreading over the grass
+                    for (int i = 0; i < (int)(14 * rs); ++i)          // frost spreading over the grass
                         frosts.push_back({ { c.x + FR(-R, R) * 0.9f, 0, std::clamp(c.z + FR(-1.4f, 0.6f), ZB + 0.3f, ZF - 0.1f) }, FR(0.5f, 0.9f), 0 });
                     for (auto& fr : frosts) if (fr.age == 0 && fr.p.y == 0) { float gy = GroundAt(g, fr.p.x, fr.p.z); fr.p.y = gy > -50 ? gy + 0.015f : -999; }
                     frosts.erase(std::remove_if(frosts.begin(), frosts.end(), [](const Scorch& fr) { return fr.p.y < -500; }), frosts.end());
-                    novas.push_back({ c, R, 0 });
-                    frostFlash = 1.0f;
+                    if (f.rank >= 2) novas.push_back({ c, R, f.rank >= 6 ? 0.0f : 3.5f - 0.7f * (f.rank - 1) * 0.9f });   // blizzard from rank 2; longer with rank (age head start)
+                    frostFlash = std::max(frostFlash, 0.35f + 0.1f * std::min(f.rank, 5));
                 }
                 if (f.kind == SP_ROOT) {                              // the ground tears open: dirt, dust, green motes
-                    for (int i = 0; i < 18; ++i) {
+                    for (int i = 0; i < (int)(18 * RankS(f.rank)); ++i) {
                         float x = f.a.x + (f.b.x - f.a.x) * FR(0, 1);
                         Vector3 q = W(x, f.a.y, FR(-0.8f, 0.6f));
                         SpawnFlame(q, { FR(-1.2f, 1.2f), FR(1.5f, 4.0f), FR(-0.8f, 0.8f) }, FR(1.2f, 2.0f), FR(0.05f, 0.11f), 4, i % 3 ? Color{ 92, 66, 44, 255 } : Color{ 96, 132, 52, 255 });
@@ -1873,57 +1961,92 @@ void Renderer::DrawFx(const Game& g) {
         scorches.erase(std::remove_if(scorches.begin(), scorches.end(), [](const Scorch& sc) { return sc.age > 30; }), scorches.end());
         for (const auto& f : g.fx) {
             float k = std::clamp(f.t / f.life, 0.0f, 1.0f), fade = 1 - k;
-            if (f.kind == 4) {                                // fire explosion
+            const float rs = RankS(f.rank);
+            if (f.kind == FX_EXPLODE) {                       // fire explosion
                 Vector3 p = W(f.a.x, f.a.y, 0.3f);
-                glows.push_back({ p, 2.4f * (0.4f + k), { 255, 130, 40, (unsigned char)(120 * fade * fade) } });
-                float sr = 0.3f + 2.6f * std::sqrt(k);                               // shockwave ring
+                glows.push_back({ p, 2.4f * (0.4f + k) * rs, { 255, 130, 40, (unsigned char)(120 * fade * fade) } });
+                float sr = (0.3f + 2.6f * std::sqrt(k)) * rs;                        // shockwave ring
                 Part(ring, MatrixMultiply(MatrixMultiply(MatrixScale(sr, sr * 0.45f, 0.3f), MatrixRotateX(PI / 2)), MatrixTranslate(p.x, p.y - 0.1f, p.z)), { 255, 220, 170, (unsigned char)(150 * fade) }, 1.6f * fade);
                 if (k < 0.2f) glows.push_back({ p, 0.8f, { 255, 200, 130, (unsigned char)(110 * (1 - k * 5)) } });
+            } else if (f.kind == FX_FIREFIELD) {               // burning ground: low flames dancing along the patch, dying out at the end
+                Vector3 c = W(f.a.x, f.a.y, -0.3f);
+                float hw = f.b.x / world::TILE, life = std::min(1.0f, (f.life - f.t) * 1.5f);
+                for (int i = 0, n = (int)(fdt * 70 * life) + 1; i < n; ++i) {
+                    float x = c.x + FR(-hw, hw), z = c.z + FR(-0.9f, 0.7f), gy = GroundAt(g, x, z);
+                    if (gy < -50) continue;
+                    SpawnFlame({ x, gy + 0.05f, z }, { FR(-0.1f, 0.1f), FR(0.6f, 1.2f), 0 }, FR(0.3f, 0.55f), FR(0.18f, 0.34f) * life, 0);
+                }
+                if (FR(0, 1) < fdt * 10) SpawnFlame({ c.x + FR(-hw, hw), c.y + 0.4f, c.z }, { 0, FR(0.4f, 0.7f), 0 }, FR(1.5f, 2.2f), FR(0.3f, 0.5f), 1);
+                glows.push_back({ Vector3Add(c, { 0, 0.25f, 0 }), hw * 1.2f, { 255, 120, 40, (unsigned char)(45 * life) } });
+            } else if (f.kind == FX_ICEFIELD) {               // frozen ground: pale glow, glittering ice
+                Vector3 c = W(f.a.x, f.a.y, -0.3f);
+                float R = f.b.x / world::TILE, life = std::min(1.0f, (f.life - f.t) * 1.2f);
+                Matrix ringM = MatrixMultiply(MatrixMultiply(MatrixScale(R, R * 0.4f, 0.25f), MatrixRotateX(PI / 2)), MatrixTranslate(c.x, c.y + 0.03f, c.z));
+                Part(ring, ringM, { 190, 230, 255, (unsigned char)(90 * life) }, 0.9f * life);
+                if (FR(0, 1) < fdt * 25 * life) SpawnFlame({ c.x + FR(-R, R), c.y + FR(0.05f, 0.4f), c.z + FR(-1.0f, 0.6f) }, { 0, FR(0.1f, 0.4f), 0 }, FR(0.6f, 1.1f), FR(0.04f, 0.07f), 7, { 220, 245, 255, 255 });
+                glows.push_back({ Vector3Add(c, { 0, 0.2f, 0 }), R * 0.9f, { 120, 200, 255, (unsigned char)(30 * life) } });
             } else if (f.kind == SP_FROST) {                  // expanding ice ring + crystal shards
                 Vector3 c = W(f.a.x, f.a.y, 0);
                 float r = f.b.x / world::TILE * (0.25f + 0.75f * std::sqrt(k));
                 Matrix ringM = MatrixMultiply(MatrixMultiply(MatrixScale(r, r * 0.4f, 0.6f), MatrixRotateX(PI / 2)), MatrixTranslate(c.x, c.y + 0.06f, c.z));
-                Part(ring, ringM, { 200, 235, 255, (unsigned char)(200 * fade) }, 2.2f * fade);
-                glows.push_back({ Vector3Add(c, { 0, 0.5f, 0 }), r * 1.0f, { 100, 180, 255, (unsigned char)(50 * fade) } });
+                Part(ring, ringM, { 200, 235, 255, (unsigned char)(200 * fade) }, 2.2f * fade * std::min(1.0f, rs));
+                glows.push_back({ Vector3Add(c, { 0, 0.5f, 0 }), r * 0.8f, { 100, 180, 255, (unsigned char)(32 * fade) } });
                 if (k < 0.2f) glows.push_back({ Vector3Add(c, { 0, 0.6f, 0 }), 1.1f, { 200, 230, 255, (unsigned char)(110 * (1 - k * 5)) } });
             } else if (f.kind == SP_LIGHTNING) {              // jagged bolts between hand and each target, re-jittered every frame
+                // rank 1: one thin, faint arc .. rank 5: thick crackling bolts that throw off side branches and sparks
+                const float core = 0.012f + 0.01f * f.rank, halo = 0.045f + 0.012f * f.rank, jag = 0.45f + 0.08f * f.rank;
                 for (size_t i = 0; i + 1 < f.pts.size(); ++i) {
                     Vector3 a = W(f.pts[i].x, f.pts[i].y, 0.3f), b2 = W(f.pts[i + 1].x, f.pts[i + 1].y, 0.3f);
-                    const int N = 7;
+                    const int N = 5 + f.rank;
                     Vector3 prev = a;
                     for (int s2 = 1; s2 <= N; ++s2) {
                         float u = (float)s2 / N, seed = (float)((int)(g.time * 30) * 13 + i * 7 + s2);
                         Vector3 q = Vector3Lerp(a, b2, u);
-                        if (s2 < N) { q.y += (H((int)seed, 41) - 0.5f) * 0.7f; q.z += (H((int)seed, 42) - 0.5f) * 0.4f; q.x += (H((int)seed, 43) - 0.5f) * 0.15f; }
-                        Seg(prev, q, 0.035f, { 240, 245, 255, 255 }, 3.2f);
-                        Seg(prev, q, 0.09f, { 255, 236, 110, (unsigned char)(90 * fade) }, 2.0f);
+                        if (s2 < N) { q.y += (H((int)seed, 41) - 0.5f) * jag; q.z += (H((int)seed, 42) - 0.5f) * 0.4f; q.x += (H((int)seed, 43) - 0.5f) * 0.15f; }
+                        Seg(prev, q, core, { 240, 245, 255, (unsigned char)(150 + 21 * f.rank) }, 1.6f + 0.15f * f.rank);
+                        Seg(prev, q, halo, { 255, 236, 110, (unsigned char)((28 + 7 * f.rank) * fade) }, 0.9f);
+                        if (f.rank >= 3 && s2 < N && H((int)seed, 44) < 0.15f * (f.rank - 2)) {   // side branch
+                            Vector3 tip = { q.x + (H((int)seed, 45) - 0.5f) * 0.9f, q.y + (H((int)seed, 46) - 0.5f) * 0.9f, q.z + (H((int)seed, 47) - 0.5f) * 0.4f };
+                            Vector3 mid = Vector3Add(Vector3Lerp(q, tip, 0.5f), { 0, (H((int)seed, 48) - 0.5f) * 0.25f, 0 });
+                            Seg(q, mid, core * 0.6f, { 230, 240, 255, 220 }, 2.0f); Seg(mid, tip, core * 0.4f, { 230, 240, 255, 180 }, 1.6f);
+                        }
                         prev = q;
                     }
-                    glows.push_back({ b2, 0.9f, { 255, 240, 140, (unsigned char)(140 * fade) } });
+                    glows.push_back({ b2, 0.42f + 0.05f * f.rank, { 255, 240, 140, (unsigned char)((30 + 7 * f.rank) * fade) } });
+                    if (f.rank >= 4 && FR(0, 1) < fdt * 40) SpawnFlame(b2, { FR(-2.5f, 2.5f), FR(0.5f, 3.0f), FR(-1.5f, 1.5f) }, FR(0.2f, 0.4f), 0.05f, 2, { 220, 235, 255, 255 });
                 }
-                if (!f.pts.empty()) glows.push_back({ W(f.pts[0].x, f.pts[0].y, 0.3f), 0.6f, { 255, 240, 160, (unsigned char)(150 * fade) } });
+                if (!f.pts.empty()) glows.push_back({ W(f.pts[0].x, f.pts[0].y, 0.3f), 0.3f + 0.05f * f.rank, { 255, 240, 160, (unsigned char)(80 * fade) } });
             } else if (f.kind == SP_ROOT) {                   // gnarled roots burst from the ground, curl, then sink back
                 float grow = std::min(1.0f, k * 4.5f), sink = k > 0.6f ? (k - 0.6f) / 0.4f : 0;
-                int n = (int)((f.b.x - f.a.x) / 13);
+                // rank 1: a few thin vines .. rank 5: a dense thicket of thick, thorned, leafy roots and a rune circle
+                const float spacing = 24.0f - 2.6f * f.rank, thick = 0.55f + 0.14f * f.rank, tall = 0.6f + 0.13f * f.rank;
+                int n = (int)((f.b.x - f.a.x) / spacing);
+                if (f.rank >= 2) {                               // glowing rune circle under the snare
+                    Vector3 mc = W((f.a.x + f.b.x) / 2, f.a.y, -0.3f);
+                    float rr = (f.b.x - f.a.x) / world::TILE * 0.5f, al = std::min(1.0f, k * 6) * (1 - sink);
+                    Part(ring, MatrixMultiply(MatrixMultiply(MatrixScale(rr, rr * 0.35f, 0.2f), MatrixRotateX(PI / 2)), MatrixTranslate(mc.x, mc.y + 0.04f, mc.z)), { 120, 240, 90, (unsigned char)(140 * al) }, 1.2f * al);
+                    if (f.rank >= 4) Part(ring, MatrixMultiply(MatrixMultiply(MatrixScale(rr * 0.7f, rr * 0.25f, 0.2f), MatrixRotateX(PI / 2)), MatrixTranslate(mc.x, mc.y + 0.05f, mc.z)), { 200, 255, 150, (unsigned char)(120 * al) }, 1.4f * al);
+                }
                 for (int i = 0; i < n; ++i) {
-                    float px = f.a.x + (i + 0.5f) * 13 + (H(i, 51) - 0.5f) * 8;
+                    float px = f.a.x + (i + 0.5f) * spacing + (H(i, 51) - 0.5f) * 8;
                     Vector3 base = W(px, f.a.y + 3, (H(i, 52) - 0.5f) * 1.4f);
-                    float h = (0.8f + 0.9f * H(i, 53)) * grow * (1 - sink), lean = (H(i, 54) - 0.5f) * 1.2f, curl = 1.2f + 1.5f * H(i, 55);
+                    float h = (0.8f + 0.9f * H(i, 53)) * grow * (1 - sink) * tall, lean = (H(i, 54) - 0.5f) * 1.2f, curl = 1.2f + 1.5f * H(i, 55);
                     Vector3 prev = base;
                     const int SEG = 12;
                     for (int s2 = 1; s2 <= SEG; ++s2) {
                         float u = (float)s2 / SEG;
                         Vector3 q = { base.x + lean * h * u * u + 0.12f * std::sin(u * curl * 3 + i), base.y + h * u, base.z + 0.15f * std::cos(u * curl * 2 + i) };
-                        float th = 0.16f * (1.0f - 0.8f * u) * (0.6f + 0.4f * grow);
+                        float th = 0.16f * (1.0f - 0.8f * u) * (0.6f + 0.4f * grow) * thick;
                         Color rc = Mix(Color{ 66, 48, 32, 255 }, Color{ 92, 112, 48, 255 }, u * u * u);
                         Cap(prev, q, th, rc, 0);
-                        if (s2 == 4 || s2 == 8) Cap(q, { q.x + 0.1f * (i % 2 ? 1 : -1), q.y + 0.04f, q.z + 0.05f }, 0.03f, { 60, 44, 30, 255 }, 0);   // thorns
+                        if (f.rank >= 3 && (s2 == 4 || s2 == 8 || (f.rank >= 5 && (s2 == 2 || s2 == 6 || s2 == 10))))   // thorns from rank 3
+                            Cap(q, { q.x + 0.1f * (i % 2 ? 1 : -1), q.y + 0.04f, q.z + 0.05f }, 0.03f * thick, f.rank >= 5 ? Color{ 120, 30, 30, 255 } : Color{ 60, 44, 30, 255 }, 0);
                         prev = q;
                     }
-                    if (H(i, 56) < 0.5f) Part(sphere, Box({ 0.12f, 0.03f, 0.08f }, { prev.x + 0.05f, prev.y, prev.z }), { 110, 170, 60, 255 });   // a leaf at the tip
+                    if (H(i, 56) < 0.15f * f.rank) Part(sphere, Box({ 0.12f, 0.03f, 0.08f }, { prev.x + 0.05f, prev.y, prev.z }), { 110, 170, 60, 255 });   // leaves: more with rank
                     Part(sphere, Box({ 0.4f, 0.12f, 0.35f }, { base.x, base.y - 0.03f, base.z }), { 84, 62, 42, 255 });                        // heaved soil
                 }
-                glows.push_back({ W((f.a.x + f.b.x) / 2, f.a.y - 10, 0), 1.6f, { 120, 230, 90, (unsigned char)(50 * fade) } });
+                glows.push_back({ W((f.a.x + f.b.x) / 2, f.a.y - 10, 0), 0.8f + 0.3f * f.rank, { 120, 230, 90, (unsigned char)((20 + 10 * f.rank) * fade) } });
             }
         }
         // ---- Frost Nova: crystals grow (with overshoot), glint, then shatter into falling shards
@@ -2054,9 +2177,10 @@ void Renderer::DrawFx(const Game& g) {
             if (!a.stuck && a.charge > 0.3f) glows.push_back({ W(a.pos.x, a.pos.y, 0.2f), 0.18f + 0.2f * a.charge, { 255, 220, 150, (unsigned char)(140 * a.charge) } });
         if (g.pl.castT > 0 && g.pl.castSpell >= 0) {          // casting flare at the hand
             Color c = SPELLS[g.pl.castSpell].col;
-            float k = g.pl.castT / 0.3f;
+            float k = std::min(1.0f, g.pl.castT / 0.3f), rs = RankS(std::max(1, g.pl.spellRank[g.pl.castSpell]));
             Vector3 hp = W(g.pl.box.x + g.pl.box.w / 2 + g.pl.facing * 16.0f, g.pl.box.y + 14, 0.3f);
-            glows.push_back({ hp, 0.7f * k, { c.r, c.g, c.b, (unsigned char)(160 * k) } });
+            glows.push_back({ hp, 0.55f * k * (0.7f + 0.3f * rs), { c.r, c.g, c.b, (unsigned char)(110 * k) } });
+            if (rs > 1.0f) glows.push_back({ hp, 0.22f * k * rs, { 255, 255, 255, (unsigned char)(90 * k * (rs - 1)) } });   // empowered: white-hot centre
         }
     }
     if (night > 0.2f)                                     // shelf fungus glows faintly at night

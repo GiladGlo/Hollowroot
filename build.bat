@@ -29,6 +29,7 @@ copy /y build\Release\Hollowroot.exe release\Hollowroot.exe >nul || goto :fail
 if exist assets\sprites xcopy /E /I /Y /Q assets\sprites release\assets\sprites >nul
 if exist assets\hero xcopy /E /I /Y /Q assets\hero release\assets\hero >nul
 if exist assets\creatures xcopy /E /I /Y /Q assets\creatures release\assets\creatures >nul
+copy /Y CREDITS.md release\CREDITS.md >nul
 echo BUILD OK: release\Hollowroot.exe
 echo BUILD OK >> "%LOG%"
 if not "%1"=="nopause" pause

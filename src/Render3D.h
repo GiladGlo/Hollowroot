@@ -150,6 +150,11 @@ private:
                  float fit = 1, base = 0; Vector3 center{}; bool ok = false; };
     struct Corpse { Enemy e{}; CreatureAnim s; float age = 0; };
     Rig wolfRig, hawkRig;
+    struct Humanoid { std::vector<Model> m; std::vector<std::vector<int>> map; std::vector<std::vector<Transform>> pose;
+                      std::vector<Transform*> ptr; std::vector<ModelAnimation> scratch; std::vector<Transform> world; bool ok = false; };
+    Humanoid goblinH;                                         // goblins: the hero's base body re-coloured, driven by hero_anims.bin
+    void LoadGoblinHuman();
+    void HumanPose(Humanoid& h, const CreatureAnim& s, float hunch);
     std::unordered_map<int, CreatureAnim> canim;
     std::vector<Corpse> corpses;
     bool LoadRig(Rig& r, const char* file);
@@ -160,6 +165,8 @@ private:
     void DrawWolfRig(const Game& g, const Enemy& e, CreatureAnim& s, float sink = 0);
     void DrawHawkRig(const Game& g, const Enemy& e, CreatureAnim& s);
     void DrawCorpses(const Game& g);
+    void DrawGoblinRig(const Game& g, const Enemy& e, CreatureAnim& s, float sink = 0);
+    void DrawRocks(const Game& g);
     // ---- skinned hero (Quaternius CC0 character + retargeted animation library)
     struct HeroAnim { std::string name; int frames = 0; float fps = 30; std::vector<Transform> pose; };
     bool heroOk = false, useHero = true;

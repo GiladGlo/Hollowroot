@@ -1049,6 +1049,65 @@ void BuildRock(MB& mb, TreeMB& tm, const Palette& pal, Vector3 p, float s, int s
         GrassTuft(tm.leaf, { p.x + (H(seed, k, 18) - 0.5f) * 1.2f * s, p.y, p.z + 0.35f * s * (H(seed, k, 19) - 0.3f) }, 0.15f + 0.15f * H(seed, k, 20), 0.3f, 2,
                   Shade(pal.grass[1], 1.3f), H(seed, k, 21) * 3);
 }
+
+// The remains of a fallen adventurer: a weathered skeleton slumped on its side, rusted helm, a sword driven into the
+// ground, a cracked shield and a torn cloak, moss creeping over the bones. p = ground point, dir = which way it lies.
+void BuildRemains(MB& mb, Vector3 p, float dir, int seed) {
+    const Color bone = { 222, 212, 186, 255 }, boneDark = { 170, 158, 130, 255 }, rust = { 112, 70, 44, 255 }, iron = { 120, 116, 110, 255 };
+    const Color cloth = { 74, 52, 46, 255 }, leather = { 96, 66, 40, 255 }, moss = { 92, 124, 52, 255 };
+    auto P = [&](float x, float y, float z) { return Vector3{ p.x + dir * x, p.y + y, p.z + z }; };
+    auto Bone = [&](Vector3 a, Vector3 b, float r) { Tube(mb, { a, Vector3Lerp(a, b, 0.5f), b }, { r * 1.25f, r * 0.8f, r * 1.2f }, 6, bone, 0.0f); Ellipsoid(mb, a, { r * 1.5f, r * 1.5f, r * 1.5f }, bone, 4, 6); Ellipsoid(mb, b, { r * 1.4f, r * 1.4f, r * 1.4f }, bone, 4, 6); };
+    // torn cloak spread under the body
+    for (int i = 0; i < 5; ++i) {
+        float x = -0.55f + 0.24f * i;
+        Ellipsoid(mb, P(x, 0.01f, -0.05f + 0.1f * H(seed, i, 1)), { 0.16f, 0.012f, 0.22f + 0.06f * H(seed, i, 2) }, Shade(cloth, 0.8f + 0.3f * H(seed, i, 3)), 3, 8);
+    }
+    // skull, lolled to one side, jaw dropped, dark eye sockets
+    Vector3 sk = P(0.62f, 0.12f, 0.06f);
+    Ellipsoid(mb, sk, { 0.11f, 0.1f, 0.095f }, bone, 8, 10);
+    Ellipsoid(mb, P(0.66f, 0.06f, 0.07f), { 0.07f, 0.04f, 0.07f }, boneDark, 5, 8);               // upper jaw
+    Ellipsoid(mb, P(0.68f, 0.0f, 0.06f), { 0.06f, 0.025f, 0.06f }, boneDark, 4, 6);               // dropped mandible
+    for (float z : { 0.03f, 0.1f }) Ellipsoid(mb, P(0.71f, 0.13f, z + 0.03f), { 0.028f, 0.03f, 0.022f }, { 30, 26, 22, 255 }, 4, 6);
+    Ellipsoid(mb, P(0.5f, 0.17f, -0.05f), { 0.14f, 0.09f, 0.13f }, rust, 6, 10);                 // rusted helm, knocked off
+    // spine and ribcage
+    std::vector<Vector3> sp; std::vector<float> sr;
+    for (int i = 0; i <= 6; ++i) { float u = i / 6.0f; sp.push_back(P(0.5f - 0.62f * u, 0.07f + 0.03f * std::sin(u * 3), 0.04f)); sr.push_back(0.022f); }
+    Tube(mb, sp, sr, 6, boneDark, 0.0f);
+    for (int i = 0; i < 6; ++i) {
+        float x = 0.42f - 0.06f * i, h = 0.12f - 0.012f * i;
+        for (float side : { -1.0f, 1.0f }) {
+            if (H(seed, i, side > 0 ? 7 : 8) < 0.18f) continue;      // a few ribs are broken off
+            Tube(mb, { P(x, 0.08f, 0.04f), P(x - 0.02f, 0.08f + h, 0.04f + side * 0.09f), P(x - 0.05f, 0.04f + h * 0.4f, 0.04f + side * 0.15f) },
+                 { 0.012f, 0.011f, 0.008f }, 5, bone, 0.0f);
+        }
+    }
+    Ellipsoid(mb, P(-0.15f, 0.07f, 0.04f), { 0.11f, 0.06f, 0.13f }, bone, 6, 8);                // pelvis
+    // arms: one flung out toward the satchel, one across the chest
+    Bone(P(0.42f, 0.1f, 0.18f), P(0.3f, 0.03f, 0.42f), 0.018f);
+    Bone(P(0.3f, 0.03f, 0.42f), P(0.14f, 0.02f, 0.58f), 0.015f);
+    for (int k = 0; k < 4; ++k) Bone(P(0.14f, 0.02f, 0.58f), P(0.09f - 0.02f * k, 0.01f, 0.62f + 0.03f * k), 0.006f);   // finger bones
+    Bone(P(0.42f, 0.1f, -0.1f), P(0.3f, 0.16f, -0.02f), 0.018f);
+    Bone(P(0.3f, 0.16f, -0.02f), P(0.22f, 0.12f, 0.12f), 0.015f);
+    // legs: one straight, one bent up
+    Bone(P(-0.2f, 0.06f, 0.12f), P(-0.6f, 0.04f, 0.18f), 0.024f);
+    Bone(P(-0.6f, 0.04f, 0.18f), P(-0.98f, 0.03f, 0.2f), 0.02f);
+    Bone(P(-0.2f, 0.06f, -0.04f), P(-0.45f, 0.26f, -0.1f), 0.024f);
+    Bone(P(-0.45f, 0.26f, -0.1f), P(-0.78f, 0.03f, -0.12f), 0.02f);
+    Ellipsoid(mb, P(-1.02f, 0.04f, 0.2f), { 0.08f, 0.05f, 0.05f }, leather, 4, 6);             // a rotted boot
+    // the sword, driven into the ground at an angle; the shield, cracked, leaning on the hip
+    Vector3 tip = P(-0.35f, -0.1f, -0.35f), hilt = P(-0.15f, 0.72f, -0.42f);
+    Tube(mb, { tip, Vector3Lerp(tip, hilt, 0.5f), hilt }, { 0.004f, 0.022f, 0.026f }, 4, iron, 0.0f);
+    Tube(mb, { Vector3Add(hilt, { -0.12f * dir, -0.01f, 0 }), Vector3Add(hilt, { 0.12f * dir, 0.01f, 0 }) }, { 0.018f, 0.018f }, 5, rust, 0.0f);   // crossguard
+    Tube(mb, { hilt, Vector3Add(hilt, { 0.04f * dir, 0.16f, 0 }) }, { 0.016f, 0.014f }, 5, leather, 0.0f);
+    Ellipsoid(mb, Vector3Add(hilt, { 0.05f * dir, 0.18f, 0 }), { 0.03f, 0.03f, 0.03f }, rust, 4, 6);
+    Ellipsoid(mb, P(-0.4f, 0.2f, -0.26f), { 0.05f, 0.24f, 0.2f }, Shade(Color{ 110, 46, 40, 255 }, 0.8f), 6, 10);   // shield face (faded red)
+    Ellipsoid(mb, P(-0.37f, 0.2f, -0.24f), { 0.03f, 0.05f, 0.05f }, iron, 4, 6);                                     // shield boss
+    // moss and leaf litter creeping over the bones
+    for (int i = 0; i < 9; ++i)
+        Ellipsoid(mb, P(-0.9f + 1.6f * H(seed, i, 20), 0.05f + 0.04f * H(seed, i, 21), -0.15f + 0.4f * H(seed, i, 22)),
+                  { 0.05f + 0.06f * H(seed, i, 23), 0.025f, 0.05f + 0.05f * H(seed, i, 24) }, Shade(moss, 0.8f + 0.4f * H(seed, i, 25)), 3, 6);
+}
+
 } // namespace
 
 // ======================================================================== nest guardian: a hawk (body, head, hooked beak, two-part wings, fanned tail)

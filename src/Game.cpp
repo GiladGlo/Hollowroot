@@ -19,6 +19,14 @@ const FormDef WOLF[3] = {
     { "Shadow Wolf", 75, 20, 190, 1.40f, 40, {  44,  34,  66, 255 }, { 255,  40,  60, 255 } },
 };
 
+// Goblin family: slow rock-throwers that keep their distance -> tougher Brute -> Warlord
+const FormDef GOBLIN[3] = {
+    { "Goblin",         22, 10, 55, 1.00f, 14, {  96, 140,  70, 255 }, { 255, 230, 120, 255 } },
+    { "Goblin Brute",   38, 15, 60, 1.15f, 24, {  78, 112,  58, 255 }, { 255, 160,  60, 255 } },
+    { "Goblin Warlord", 60, 22, 65, 1.28f, 42, { 130,  72,  58, 255 }, { 255,  60,  60, 255 } },
+};
+constexpr float ROCK_G = 760.0f;
+
 bool Overlap(const Box& a, const Box& b) {
     return a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
 }
@@ -37,6 +45,7 @@ bool KLeft()    { return IsKeyDown(KEY_A) || IsKeyDown(KEY_LEFT); }
 bool KRight()   { return IsKeyDown(KEY_D) || IsKeyDown(KEY_RIGHT); }
 bool KDown()    { return IsKeyDown(KEY_S) || IsKeyDown(KEY_DOWN); }
 bool KJumpP()   { return IsKeyPressed(KEY_SPACE) || IsKeyPressed(KEY_UP); }
+bool KDownP()   { return IsKeyPressed(KEY_S) || IsKeyPressed(KEY_DOWN); }
 bool KJumpH()   { return IsKeyDown(KEY_SPACE) || IsKeyDown(KEY_UP); }
 bool KAttack()  { return IsKeyPressed(KEY_Q) || IsMouseButtonPressed(MOUSE_BUTTON_LEFT); }
 bool KBow()     { return IsKeyPressed(KEY_W) || IsMouseButtonPressed(MOUSE_BUTTON_RIGHT); }
@@ -167,7 +176,7 @@ void Game::EnterDepth(int d) {
     depth = d;
     lvl = world::Generate(runSeed + (uint32_t)d * 101u, d);
     threat = rpg::Threat(depth, pl.level);
-    enemies.clear(); arrows.clear(); orbs.clear(); parts.clear(); texts.clear(); bolts.clear(); scrolls.clear(); fx.clear();
+    enemies.clear(); arrows.clear(); rocks.clear(); orbs.clear(); parts.clear(); texts.clear(); bolts.clear(); scrolls.clear(); fx.clear();
     waveDone.assign(lvl.spawns.size(), false);
     pl.box.x = lvl.start.x - pl.box.w / 2;
     pl.box.y = lvl.start.y - pl.box.h;
@@ -181,6 +190,8 @@ void Game::EnterDepth(int d) {
     cacheOpen.assign(lvl.climbs.size(), false);
     for (size_t i = 0; i < lvl.climbs.size(); ++i) SpawnBird((int)i);
     depthKills = 0; levelScrollDropped = false;
+    PlaceCampfire();
+    PlaceRemains();
 }
 
 void Game::Update(float dt) {
@@ -190,7 +201,11 @@ void Game::Update(float dt) {
         cam.x += 40 * dt;
         if (cam.x > lvl.PixelW() - VW) cam.x = VW / 2.0f;
         if (IsKeyPressed(KEY_ENTER) && !IsKeyDown(KEY_LEFT_ALT) && !IsKeyDown(KEY_RIGHT_ALT)) StartRun();
-        if (IsKeyPressed(KEY_ESCAPE)) wantQuit = true;
+        else if (IsKeyPressed(KEY_L)) OpenSlots(false);
+        else if (IsKeyPressed(KEY_ESCAPE)) wantQuit = true;
+        return;
+    case State::Slots:
+        UpdateSlots(dt);
         return;
     case State::Paused:
         if (IsKeyPressed(KEY_ESCAPE) || IsKeyPressed(KEY_P)) state = State::Playing;
@@ -210,14 +225,35 @@ void Game::Update(float dt) {
                 (*attr[i])++; pl.attrPoints--; panelFlash[i] = 0.35f;
                 if (i == 3) pl.hp += 10;
             }
-        for (int i = 0; i < NSPELL; ++i)
-            if (pl.skillPoints > 0 && pl.spellRank[i] > 0 && pl.spellRank[i] < SPELL_MAX_RANK && (IsKeyPressed(KEY_SIX + i) || (click && panelHover == 5 + i))) {
-                pl.spellRank[i]++; pl.skillPoints--; panelFlash[5 + i] = 0.35f;
+        // spell cards are shown in key order (card k = key k+1). Drag a card onto another to swap their keys;
+        // a click (no drag) or 6-9 ranks it up; Shift+6-9 moves that card one place to the left.
+        auto RankUp = [&](int k) {
+            int s = pl.slot[k];
+            if (pl.skillPoints <= 0 || pl.spellRank[s] <= 0 || pl.spellRank[s] >= SPELL_MAX_RANK) return;
+            if (pl.level < SpellRankLevel(pl.spellRank[s] + 1)) { Notice(TextFormat("%s rank %d needs level %d", SPELLS[s].name, pl.spellRank[s] + 1, SpellRankLevel(pl.spellRank[s] + 1)), { 200, 200, 200, 255 }); return; }
+            pl.spellRank[s]++; pl.skillPoints--; panelFlash[5 + k] = 0.35f;
+        };
+        const bool shift = IsKeyDown(KEY_LEFT_SHIFT) || IsKeyDown(KEY_RIGHT_SHIFT);
+        for (int k = 0; k < NSPELL; ++k)
+            if (IsKeyPressed(KEY_SIX + k)) {
+                if (shift && k > 0) { std::swap(pl.slot[k], pl.slot[k - 1]); panelFlash[5 + k - 1] = 0.35f; }
+                else if (!shift) RankUp(k);
             }
+        if (click && panelHover >= 5) { panelDrag = panelHover - 5; panelDragFrom = m; }
+        if (panelDrag >= 0 && IsMouseButtonReleased(MOUSE_BUTTON_LEFT)) {
+            const bool moved = std::fabs(m.x - panelDragFrom.x) + std::fabs(m.y - panelDragFrom.y) > 6;
+            if (moved && panelHover >= 5 && panelHover - 5 != panelDrag) {
+                std::swap(pl.slot[panelDrag], pl.slot[panelHover - 5]);
+                panelFlash[panelHover] = 0.35f; panelFlash[5 + panelDrag] = 0.35f;
+            } else if (!moved && panelHover == 5 + panelDrag) RankUp(panelDrag);
+            panelDrag = -1;
+        }
+        if (state != State::CharPanel) panelDrag = -1;
         return;
     }
     case State::Dead:
         if (IsKeyPressed(KEY_ENTER) && !IsKeyDown(KEY_LEFT_ALT) && !IsKeyDown(KEY_RIGHT_ALT)) StartRun();
+        else if (IsKeyPressed(KEY_L)) OpenSlots(false);
         return;
     case State::Playing: break;
     }
@@ -225,6 +261,12 @@ void Game::Update(float dt) {
     if (IsKeyPressed(KEY_ESCAPE) || IsKeyPressed(KEY_P)) { state = State::Paused; return; }
     if (IsKeyPressed(KEY_C)) { state = State::CharPanel; return; }
     if (IsKeyPressed(KEY_TAB)) CycleTarget();
+    if (IsKeyPressed(KEY_F) && NearRemains()) { SearchRemains(); }
+    else if (IsKeyPressed(KEY_F) && NearCampfire()) {                 // rest at the campfire: full recovery, then pick a save slot
+        pl.hp = pl.st.MaxHp(); pl.mana = pl.st.MaxMana(); pl.stamina = pl.st.MaxStamina(); pl.exhaustT = 0;
+        OpenSlots(true);
+        return;
+    }
 
     if (hitStop > 0) { hitStop -= dt; return; }
     msgT = std::max(0.0f, msgT - dt); noManaT = std::max(0.0f, noManaT - dt);
@@ -292,7 +334,11 @@ void Game::UpdatePlayer(float dt) {
     Input in;
     if (forcedInput) in = *forcedInput;
     else if (bot) in = BotInput(dt);
-    else in = { KLeft(), KRight(), KDown(), KJumpP(), KJumpH(), KAttack(), KBow(), KRoll(), KSpell(), KBowHeld(), KSprint() };
+    else {
+        in = { KLeft(), KRight(), KDown(), KJumpP(), KJumpH(), KAttack(), KBow(), KRoll(), KSpell(), KBowHeld(), KSprint() };
+        in.downP = KDownP();
+        if (in.spell >= 0) in.spell = p.slot[in.spell];          // keys follow the order set on the character screen
+    }
     if (Enemy* t = FindTarget(560)) curTarget = t->uid; else curTarget = -1;
     if (debugHoldBow) { in.bow = !p.drawing; in.bowHeld = true; }
     int dir = (in.right ? 1 : 0) - (in.left ? 1 : 0);
@@ -309,11 +355,15 @@ void Game::UpdatePlayer(float dt) {
             SpendStamina(6);
             p.hanging = false; p.pullT = 0.22f;
             p.box.y = p.hangTop - p.box.h - 0.1f;
-            p.box.x = p.facing > 0 ? p.hangCol * (float)TILE + 1 : (p.hangCol + 1) * (float)TILE - p.box.w - 1;
+            if (!p.hangUnder) p.box.x = p.facing > 0 ? p.hangCol * (float)TILE + 1 : (p.hangCol + 1) * (float)TILE - p.box.w - 1;
+            p.hangUnder = false;
             p.onGround = true; p.peakY = p.box.y; p.jumpBuf = 0; p.coyote = 0; p.lastSafe = { p.box.x, p.box.y };
             Event(EV_JUMP, { Center(p.box).x, p.box.y + p.box.h });
             return;                                           // the Space press is used up by the pull-up (no extra jump)
-        } else if (in.down || p.stamina <= 0 || p.exhaustT > 0) { p.hanging = false; p.hangCd = 0.4f; p.vel.y = 40; }
+        } else if (in.downP || p.stamina <= 0 || p.exhaustT > 0) {   // let go (Down again): drop through the branch below the hands
+            p.hanging = false; p.hangCd = 0.4f; p.vel.y = 40;
+            if (p.hangUnder) { p.dropT = 0.2f; p.hangUnder = false; }
+        }
         if (p.hanging) return;
     }
     if (p.staminaDelay > 0) p.staminaDelay -= dt;
@@ -420,6 +470,18 @@ noSwing:
     p.drawT = p.drawing ? 1.0f : 0.0f;                        // flag used elsewhere: slows movement, locks facing, blocks casting
 
     if (in.spell >= 0) CastSpell(in.spell);
+
+    // ---- Down on a branch: lower yourself to hang beneath it (Down again drops, Jump climbs back up)
+    if (in.downP && p.onGround && !tired && p.stamina > 2 && p.rollT <= 0 && p.attackT <= 0 && !p.drawing && p.hangCd <= 0) {
+        const int fr = (int)((p.box.y + p.box.h + 1) / TILE);
+        const int cxm = (int)((p.box.x + p.box.w / 2) / TILE);
+        if (lvl.At(cxm, fr) == world::Platform && lvl.At(cxm, fr + 1) == world::Empty && lvl.At(cxm, fr + 2) != world::Solid) {
+            p.hanging = true; p.hangUnder = true; p.hangCol = cxm; p.hangTop = fr * (float)TILE;
+            p.box.y = p.hangTop - 4;
+            p.vel = {}; p.onGround = false; p.peakY = p.box.y;
+            return;
+        }
+    }
 
     // ---- ledge grab: falling past the top of a ledge/branch while holding toward it
     if (!p.onGround && p.vel.y > 0 && dir != 0 && p.hangCd <= 0 && p.rollT <= 0 && !tired && p.stamina > 2 && p.attackT <= 0 && !p.drawing) {
@@ -546,7 +608,12 @@ void Game::UpdateWaves() {
         threat = rpg::Threat(depth, pl.level);
         int n = rpg::WaveSize(threat), front = (n + 1) / 2;
         float away = lvl.spawns[i].x >= pcx ? 1.0f : -1.0f;
-        for (int k = 0; k < front; ++k) SpawnWolf(lvl.spawns[i].x + away * (40 + k * 30), threat);
+        int goblins = 0;                                       // some of the front group are goblins that hang back and throw rocks
+        const float gobChance = std::min(0.45f, 0.22f + 0.06f * depth);
+        for (int k = 0; k < front; ++k) {
+            if (goblins < 2 && rng.Chance(gobChance)) { SpawnGoblin(lvl.spawns[i].x + away * (110 + k * 34), threat); ++goblins; }
+            else SpawnWolf(lvl.spawns[i].x + away * (40 + k * 30), threat);
+        }
         for (int k = front; k < n; ++k) SpawnWolf(pcx - away * (360 + (k - front) * 30), threat);   // flankers
         Text({ pcx, pl.box.y - 30 }, n - front > 0 ? "AMBUSH!" : "", { 255, 120, 60, 255 });
     }
@@ -577,6 +644,116 @@ void Game::SpawnWolf(float x, float th) {
     e.uid = ++uidNext;
     enemies.push_back(e);
     Burst(Center(e.box), { 90, 80, 70, 255 }, 6, 60);
+}
+
+void Game::SpawnGoblin(float x, float th) {
+    if (enemies.size() >= 60) return;
+    int col = (int)(x / TILE), found = col;
+    if (col < 1 || col >= lvl.w - 1) return;
+    float gy = lvl.GroundYNear(col, &found);
+    if (gy < 0) return;
+    Enemy e;
+    e.kind = 1;
+    e.form = 0;
+    if (th >= 8 && rng.Chance(rpg::EvolvedChance(th) * 0.4f)) e.form = 2;
+    else if (rng.Chance(rpg::EvolvedChance(th))) e.form = 1;
+    e.elite = rng.Chance(rpg::EliteChance(th));
+    const FormDef& d = GOBLIN[e.form];
+    float m = rpg::EnemyMult(th);
+    e.scale = d.scale * (e.elite ? 1.1f : 1.0f);
+    e.box = { found * (float)TILE + 16 - 11 * e.scale, gy - 34 * e.scale, 22 * e.scale, 34 * e.scale };
+    e.maxHp = e.hp = d.hp * m * (e.elite ? 1.8f : 1.0f);
+    e.dmg = d.dmg * m;
+    e.speed = d.speed;
+    e.xp = rpg::EnemyXp(d.xp * (e.elite ? 3 : 1), depth, pl.level);
+    e.homeX = e.box.x;
+    e.ai = Enemy::Patrol;
+    e.throwCd = rng.Float(0.6f, 1.6f);
+    e.facing = Center(pl.box).x < e.box.x ? -1 : 1;
+    e.uid = ++uidNext;
+    enemies.push_back(e);
+    Burst(Center(e.box), { 90, 110, 70, 255 }, 6, 60);
+}
+
+// Goblin: slow, keeps 120-260 px from the hero, winds up and lobs a rock in an arc; backs off when crowded;
+// never walks off a ledge. Sword swings can smash rocks out of the air; rolling dodges them.
+void Game::UpdateGoblin(Enemy& e, float dt) {
+    const Vec pc = Center(pl.box), ec = Center(e.box);
+    const bool held = e.freezeT > 0 || e.rootT > 0 || e.stunT > 0;
+    e.vel.y = std::min(e.vel.y + GRAVITY * dt, MAX_FALL);
+    const float dx = pc.x - ec.x, adx = std::fabs(dx);
+    const bool sees = adx < 380 && std::fabs(pc.y - ec.y) < 240 && state == State::Playing;
+    const int toward = dx < 0 ? -1 : 1;
+    e.throwCd -= dt * (e.slowT > 0 ? 0.5f : 1.0f);
+    if (held) { e.vel.x = 0; if (e.ai == Enemy::Windup) { e.ai = Enemy::Recover; e.aiT = 0.3f; } }
+    else if (e.hurtT > 0.06f) e.vel.x *= std::max(0.0f, 1.0f - 6 * dt);           // knocked back
+    else if (e.ai == Enemy::Windup) {
+        e.vel.x = 0; e.facing = toward;
+        if (e.aiT <= 0) {                                         // release: a ballistic lob at where the hero will be
+            Vec hand = { ec.x + e.facing * 8.0f * e.scale, e.box.y + 2 };
+            float T = std::clamp(adx / 230.0f, 0.5f, 1.25f);
+            Vec tgt = { pc.x + pl.vel.x * T * 0.5f + rng.Float(-14, 14), pc.y };
+            Rock r; r.pos = hand; r.dmg = e.dmg;
+            r.vel = { (tgt.x - hand.x) / T, (tgt.y - hand.y) / T - 0.5f * ROCK_G * T };
+            r.spin = rng.Float(-12, 12);
+            rocks.push_back(r);
+            e.ai = Enemy::Recover; e.aiT = 0.4f;
+            e.throwCd = rng.Float(1.8f, 2.6f) - 0.3f * e.form;
+        }
+    } else if (e.ai == Enemy::Recover) {
+        e.vel.x = 0;
+        if (e.aiT <= 0) e.ai = Enemy::Chase;
+    } else {
+        int want = 0; float spd = e.speed;
+        if (sees) {
+            e.facing = toward;
+            if (e.throwCd <= 0 && e.onGround && adx > 50) { e.ai = Enemy::Windup; e.aiT = 0.6f - 0.06f * e.form; e.vel.x = 0; }
+            else if (adx < 120) { want = -toward; spd *= 1.5f; }  // too close: scurry away
+            else if (adx > 270) want = toward;
+        } else {                                                  // idle pacing around its post
+            if (e.aiT <= 0) { e.aiT = rng.Float(1.0f, 2.5f); e.facing = rng.Chance(0.5f) ? -1 : 1; if (std::fabs(e.box.x - e.homeX) > 70) e.facing = e.box.x > e.homeX ? -1 : 1; }
+            want = rng.Chance(0.6f) ? e.facing : 0;
+            spd *= 0.6f;
+        }
+        if (e.ai != Enemy::Windup) {
+            if (want != 0 && (LedgeAhead(e, want) != 0 || lvl.IsSolid((int)((want > 0 ? e.box.x + e.box.w + 2 : e.box.x - 2) / TILE), (int)((e.box.y + e.box.h / 2) / TILE)))) want = 0;
+            e.vel.x = want * spd * (e.slowT > 0 ? 0.5f : 1.0f);
+            if (want != 0 && !sees) e.facing = want;
+            if (want != 0 && sees && adx < 120) e.facing = want;  // runs away facing where it goes
+        }
+    }
+    world::MoveAndCollide(lvl, e.box, e.vel, dt, e.onGround, false);
+    if (e.box.y > lvl.PixelH() + 64) { e.alive = false; statFalls++; }
+    e.lastHitT += dt;
+}
+
+void Game::UpdateRocks(float dt) {
+    const Player& p = pl;
+    // a sword swing in its active frames smashes rocks out of the air
+    Box swing{};
+    bool swinging = false;
+    if (p.attackT > 0) {
+        float w = p.combo == 3 ? 52.0f : 42.0f, h = 44.0f;
+        swing = { p.facing > 0 ? p.box.x + p.box.w - 6 : p.box.x - w + 6, p.box.y + p.box.h / 2 - h / 2 - 4, w, h };
+        swinging = true;
+    }
+    for (auto& r : rocks) {
+        r.life -= dt;
+        r.vel.y += ROCK_G * dt;
+        r.pos.x += r.vel.x * dt; r.pos.y += r.vel.y * dt;
+        const int tx = (int)(r.pos.x / TILE), ty = (int)(r.pos.y / TILE);
+        Box rb{ r.pos.x - 5, r.pos.y - 5, 10, 10 };
+        bool smash = false;
+        if (swinging && Overlap(swing, rb)) { smash = true; Text({ r.pos.x, r.pos.y - 10 }, "SMASH!", { 230, 220, 200, 255 }); hitStop = std::max(hitStop, 0.03f); }
+        else if (Overlap(rb, p.box) && p.rollT <= 0) { DamagePlayer(r.dmg, r.vel.x < 0 ? -1.0f : 1.0f); smash = true; }
+        else if (lvl.IsSolid(tx, ty) || (lvl.At(tx, ty) == world::Platform && r.vel.y > 0 && r.pos.y - ty * TILE < 10) || r.life <= 0 || r.pos.y > lvl.PixelH()) smash = true;
+        if (smash) {
+            r.alive = false;
+            Burst(r.pos, { 130, 124, 112, 255 }, 8, 140);
+            Event(EV_BREAK, r.pos, r.vel.x, { 130, 124, 112, 255 });
+        }
+    }
+    rocks.erase(std::remove_if(rocks.begin(), rocks.end(), [](const Rock& r) { return !r.alive; }), rocks.end());
 }
 
 void Game::SpendStamina(float c) {
@@ -686,7 +863,7 @@ void Game::SpawnBird(int tree) {                              // a hawk that gua
 void Game::UpdateBird(Enemy& e, float dt) {
     const Vec nest = lvl.climbs[e.home].cache, home = { nest.x, nest.y - 80 };
     const Vec c = Center(e.box), pc = Center(pl.box);
-    if (e.freezeT > 0 || e.rootT > 0) {                       // frozen solid: drops out of the sky
+    if (e.freezeT > 0 || e.rootT > 0 || e.stunT > 0) {        // frozen / rooted / stunned: drops out of the sky
         e.vel.x = 0;
         e.vel.y = std::min(e.vel.y + GRAVITY * dt, MAX_FALL);
         world::MoveAndCollide(lvl, e.box, e.vel, dt, e.onGround, false);
@@ -754,6 +931,11 @@ void Game::UpdateEnemies(float dt) {
         e.hurtT = std::max(0.0f, e.hurtT - dt);
         e.aiT -= dt;
         e.freezeT = std::max(0.0f, e.freezeT - dt); e.slowT = std::max(0.0f, e.slowT - dt); e.rootT = std::max(0.0f, e.rootT - dt);
+        e.stunT = std::max(0.0f, e.stunT - dt);
+        if (e.bleedT > 0) {                                   // thorned roots
+            e.bleedT -= dt; e.burnTick -= e.burnT > 0 ? 0 : dt;
+            if (e.burnT <= 0 && e.burnTick <= 0) { e.burnTick = 0.5f; DamageEnemy(e, e.bleedDps * 0.5f, false, 0, true); if (!e.alive) continue; }
+        }
         if (e.burnT > 0) {
             e.burnT -= dt; e.burnTick -= dt;
             if (rng.Chance(dt * 14)) {                    // embers
@@ -764,7 +946,8 @@ void Game::UpdateEnemies(float dt) {
             if (e.burnTick <= 0) { e.burnTick = 0.5f; DamageEnemy(e, e.burnDps * 0.5f, false, 0, true); if (!e.alive) continue; }
         }
         if (e.flying) { UpdateBird(e, dt); continue; }
-        const bool held = e.freezeT > 0 || e.rootT > 0;
+        if (e.kind == 1) { UpdateGoblin(e, dt); continue; }
+        const bool held = e.freezeT > 0 || e.rootT > 0 || e.stunT > 0;
         Vec ec = Center(e.box);
         float dx = pc.x - ec.x, adx = std::fabs(dx);
         bool sameLevel = std::fabs(pc.y - ec.y) < 110;
@@ -908,12 +1091,12 @@ void Game::DamageEnemy(Enemy& e, float dmg, bool crit, float knockDir, bool dot)
         Text({ Center(e.box).x, e.box.y - 6 }, std::to_string((int)std::lround(dmg)), { 255, 160, 70, 255 });
     } else {
         e.hurtT = 0.18f;
-        if (e.rootT <= 0) { e.vel.x = knockDir * 260.0f / e.scale; e.vel.y = -140.0f / e.scale; }
+        if (e.rootT <= 0 && e.stunT <= 0) { e.vel.x = knockDir * 260.0f / e.scale; e.vel.y = -140.0f / e.scale; }
         if (e.form == 0 && !e.elite && e.ai == Enemy::Windup) { e.ai = Enemy::Recover; e.aiT = 0.3f; }   // base wolves get interrupted
         Text({ Center(e.box).x, e.box.y - 6 }, std::to_string((int)std::lround(dmg)) + (crit ? "!" : ""),
              crit ? Color{ 255, 210, 60, 255 } : Color{ 255, 255, 255, 255 });
         Burst(Center(e.box), { 150, 28, 28, 255 }, crit ? 6 : 3, 140);
-        Event(crit ? EV_CRIT : EV_HIT, Center(e.box), knockDir, WOLF[e.form].body);
+        Event(crit ? EV_CRIT : EV_HIT, Center(e.box), knockDir, (e.kind == 1 ? GOBLIN : WOLF)[e.form].body);
     }
     if (e.hp <= 0) {
         e.alive = false;
@@ -931,15 +1114,17 @@ void Game::DamageEnemy(Enemy& e, float dmg, bool crit, float knockDir, bool dot)
             size_t before = scrolls.size();
             DropScroll(Center(e.box), pl.spellRank[SP_FIRE] == 0 ? SP_FIRE : -1);
             if (scrolls.size() > before) Notice("A spell scroll dropped!", SPELLS[scrolls.back().spell].col);
-        } else if (rng.Chance(e.elite ? 0.3f : 0.015f)) DropScroll(Center(e.box));
-        Burst(Center(e.box), WOLF[e.form].body, 6, 180);
-        Event(EV_DEATH, Center(e.box), e.scale, WOLF[e.form].body);
+        } else if (e.elite && rng.Chance(0.3f)) DropScroll(Center(e.box), -1, true);   // elites: new spell, or a rank if the hero's level allows
+        else if (rng.Chance(0.015f)) DropScroll(Center(e.box));
+        Burst(Center(e.box), (e.kind == 1 ? GOBLIN : WOLF)[e.form].body, 6, 180);
+        Event(EV_DEATH, Center(e.box), e.scale, (e.kind == 1 ? GOBLIN : WOLF)[e.form].body);
     }
 }
 
 // ---------------------------------------------------------------- projectiles & pickups
 
 void Game::UpdateProjectiles(float dt) {
+    UpdateRocks(dt);
     for (auto& a : arrows) {
         a.life -= dt;
         if (a.stuck) { if (a.life <= 0) a.alive = false; continue; }     // stuck in the ground / a cliff
@@ -1027,13 +1212,14 @@ void Game::CastSpell(int sp) {
     if (tgt && sp != SP_FROST && std::fabs(Center(tgt->box).x - pc.x) > 4) p.facing = Center(tgt->box).x < pc.x ? -1 : 1;
     const Vec hand2 = { pc.x + p.facing * 16.0f, p.box.y + 14 };
     if (sp == SP_FIRE) {
-        Bolt b; b.pos = hand2; b.vel = { p.facing * 470.0f, 0 }; b.dmg = 14.0f * mult;
+        const float spd = 420.0f + 20.0f * rank;              // higher ranks fly faster
+        Bolt b; b.pos = hand2; b.vel = { p.facing * spd, 0 }; b.dmg = 14.0f * mult; b.rank = rank;
         if (tgt) {                                           // straight at the (predicted) target
             Vec tc = Center(tgt->box);
-            float lead = std::sqrt((tc.x - hand2.x) * (tc.x - hand2.x) + (tc.y - hand2.y) * (tc.y - hand2.y)) / 470.0f;
+            float lead = std::sqrt((tc.x - hand2.x) * (tc.x - hand2.x) + (tc.y - hand2.y) * (tc.y - hand2.y)) / spd;
             tc.x += tgt->vel.x * lead * 0.8f; if (tgt->flying) tc.y += tgt->vel.y * lead * 0.8f;
             float dx = tc.x - hand2.x, dy = tc.y - hand2.y, d = std::max(1.0f, std::sqrt(dx * dx + dy * dy));
-            b.vel = { dx / d * 470.0f, dy / d * 470.0f };
+            b.vel = { dx / d * spd, dy / d * spd };
         }
         bolts.push_back(b);
         Burst(hand, d.col, 5, 80);
@@ -1048,44 +1234,80 @@ void Game::CastSpell(int sp) {
             float dd = Dist(c, pc); if (dd < best) { best = dd; first = &e; }
         }
         if (!first) { if (noManaT <= 0) { Text({ pc.x, p.box.y - 12 }, "No target", d.col); noManaT = 0.6f; } return; }
-        SpellFx f; f.id = ++fxIds; f.kind = SP_LIGHTNING; f.life = 0.3f; f.pts.push_back(hand);
-        std::vector<const Enemy*> chain{ first };
-        const int jumps = 3 + rank / 2;
-        while ((int)chain.size() <= jumps) {
-            const Enemy* nxt = nullptr; float bd = 1e9f;
-            for (const auto& e : enemies) {
-                if (!e.alive || std::find(chain.begin(), chain.end(), &e) != chain.end()) continue;
-                float dd = Dist(Center(e.box), Center(chain.back()->box));
-                if (dd < 150 && dd < bd) { bd = dd; nxt = &e; }
+        // rank: more jumps over longer gaps; rank 3+ forks a second chain at another enemy; rank 5 stuns everything it hits
+        std::vector<const Enemy*> used;
+        auto Chain = [&](const Enemy* start, int jumps, float dmg) {
+            SpellFx f; f.id = ++fxIds; f.kind = SP_LIGHTNING; f.life = 0.22f + 0.04f * rank; f.rank = rank; f.pts.push_back(hand);
+            std::vector<const Enemy*> chain{ start };
+            used.push_back(start);
+            const float reach = 105.0f + 15.0f * rank;
+            while ((int)chain.size() <= jumps) {
+                const Enemy* nxt = nullptr; float bd = 1e9f;
+                for (const auto& e : enemies) {
+                    if (!e.alive || std::find(used.begin(), used.end(), &e) != used.end()) continue;
+                    float dd = Dist(Center(e.box), Center(chain.back()->box));
+                    if (dd < reach && dd < bd) { bd = dd; nxt = &e; }
+                }
+                if (!nxt) break;
+                chain.push_back(nxt); used.push_back(nxt);
             }
-            if (!nxt) break;
-            chain.push_back(nxt);
+            for (const Enemy* ce : chain) {
+                Enemy& e = const_cast<Enemy&>(*ce);
+                f.pts.push_back(Center(e.box));
+                DamageEnemy(e, dmg, false, (float)p.facing * 0.4f);
+                if (rank >= 5 && e.alive) { e.stunT = std::max(e.stunT, e.elite ? 0.35f : 0.7f); e.vel.x = 0; }
+                Burst(Center(e.box), d.col, 3 + rank / 2, 120 + 15 * rank);
+                dmg *= 0.75f + 0.03f * rank;
+            }
+            fx.push_back(f);
+        };
+        Chain(first, rank, 13.0f * mult);
+        if (rank >= 3) {                                      // fork: a second bolt at the nearest enemy the first chain missed
+            const Enemy* second = nullptr; float bd = 1e9f;
+            for (const auto& e : enemies) {
+                if (!e.alive || std::find(used.begin(), used.end(), &e) != used.end()) continue;
+                float dd = Dist(Center(e.box), pc);
+                if (dd < 300 && dd < bd) { bd = dd; second = &e; }
+            }
+            if (second) Chain(second, rank / 2, 10.0f * mult);
         }
-        float dmg = 13.0f * mult;
-        for (const Enemy* ce : chain) {
-            Enemy& e = const_cast<Enemy&>(*ce);
-            f.pts.push_back(Center(e.box));
-            DamageEnemy(e, dmg, false, (float)p.facing * 0.4f);
-            Burst(Center(e.box), d.col, 6, 160);
-            dmg *= 0.8f;
-        }
-        fx.push_back(f);
-        hitStop = std::max(hitStop, 0.03f);
+        hitStop = std::max(hitStop, 0.02f + 0.008f * rank);
+        if (rank >= 4) shake = std::max(shake, 0.04f * rank);
     } else if (sp == SP_ROOT) {
-        const float len = 170.0f + 15.0f * rank;
+        const float len = 120.0f + 30.0f * rank;
         float x0 = p.facing > 0 ? p.box.x + p.box.w : p.box.x - len, x1 = x0 + len;
         float feetY = p.box.y + p.box.h;
         if (tgt && !tgt->flying && std::fabs(Center(tgt->box).x - pc.x) < 360) {   // erupt under the target
             x0 = Center(tgt->box).x - len * 0.5f; x1 = x0 + len; feetY = tgt->box.y + tgt->box.h;
         }
-        for (auto& e : enemies) {
-            if (!e.alive || e.box.x + e.box.w < x0 || e.box.x > x1 || std::fabs(e.box.y + e.box.h - feetY) > 70) continue;
-            e.rootT = 2.0f + 0.3f * rank; e.vel = { 0, 0 };
+        const float hold = 1.5f + 0.4f * rank;
+        std::vector<Enemy*> caught;
+        auto Snare = [&](Enemy& e) {
+            e.rootT = hold; e.vel = { 0, 0 };
+            if (rank >= 5) { e.bleedT = hold; e.bleedDps = 5.0f * mult; }   // thorns
             DamageEnemy(e, 7.0f * mult, false, 0, true);
+            caught.push_back(&e);
+        };
+        for (auto& e : enemies) {
+            if (!e.alive || e.flying || e.box.x + e.box.w < x0 || e.box.x > x1 || std::fabs(e.box.y + e.box.h - feetY) > 70) continue;
+            Snare(e);
         }
-        SpellFx f; f.id = ++fxIds; f.kind = SP_ROOT; f.a = { x0, feetY }; f.b = { x1, feetY }; f.life = 0.7f;
+        SpellFx f; f.id = ++fxIds; f.kind = SP_ROOT; f.a = { x0, feetY }; f.b = { x1, feetY }; f.life = 0.55f + 0.08f * rank; f.rank = rank;
         fx.push_back(f);
-        Burst({ (x0 + x1) / 2, feetY }, { 110, 85, 50, 255 }, 18, 160);
+        if (rank >= 3) {                                      // the roots spread to enemies standing near the ones caught
+            const size_t n0 = caught.size();
+            for (size_t i = 0; i < n0; ++i) {
+                Vec c0 = Center(caught[i]->box);
+                for (auto& e : enemies) {
+                    if (!e.alive || e.flying || e.rootT > 0 || Dist(Center(e.box), c0) > 110) continue;
+                    Snare(e);
+                    Vec ce = Center(e.box);
+                    SpellFx g2; g2.id = ++fxIds; g2.kind = SP_ROOT; g2.a = { ce.x - 40, e.box.y + e.box.h }; g2.b = { ce.x + 40, e.box.y + e.box.h };
+                    g2.life = f.life; g2.rank = std::max(1, rank - 2); fx.push_back(g2);
+                }
+            }
+        }
+        Burst({ (x0 + x1) / 2, feetY }, { 110, 85, 50, 255 }, 8 + 5 * rank, 110 + 20 * rank);
     }
     p.mana -= d.cost;
     p.spellCd[sp] = d.cooldown;
@@ -1098,21 +1320,30 @@ void Game::ReleaseNova() {
     const int rank = std::max(1, p.spellRank[SP_FROST]);
     const float mult = p.st.SpellMult() * (1.0f + 0.25f * (rank - 1));
     const Vec pc = Center(p.box);
-    const float r = 100.0f + 10.0f * rank;
+    const float r = 80.0f + 16.0f * rank;                   // 96 .. 160 px
     for (auto& e : enemies) {
         if (!e.alive || Dist(Center(e.box), pc) > r + e.box.w / 2) continue;
         DamageEnemy(e, 8.0f * mult, false, Center(e.box).x < pc.x ? -0.3f : 0.3f);
         if (!e.alive) continue;
-        float fr = (1.4f + 0.2f * rank) * (e.elite || e.form == 2 ? 0.6f : 1.0f);
+        float fr = (1.1f + 0.25f * rank) * (e.elite || e.form == 2 ? 0.6f : 1.0f);
         e.freezeT = fr; e.slowT = fr + 2.5f; e.vel = { 0, 0 };
     }
-    SpellFx f; f.id = ++fxIds; f.kind = SP_FROST; f.a = { pc.x, p.box.y + p.box.h }; f.b = { r, 0 }; f.life = 0.5f;
+    const Vec feet = { pc.x, p.box.y + p.box.h };
+    SpellFx f; f.id = ++fxIds; f.kind = SP_FROST; f.a = feet; f.b = { r, 0 }; f.life = 0.4f + 0.04f * rank; f.rank = rank;
     fx.push_back(f);
-    shake = std::max(shake, 0.18f);
-    hitStop = std::max(hitStop, 0.04f);
+    if (rank >= 3) {                                          // evolution: the ground stays frozen and slows anything crossing it
+        SpellFx ice; ice.id = ++fxIds; ice.kind = FX_ICEFIELD; ice.a = feet; ice.b = { r * 0.9f, 0 }; ice.life = 3.0f + 0.6f * (rank - 3); ice.rank = rank;
+        fx.push_back(ice);
+    }
+    if (rank >= 5) {                                          // evolution: a second, wider frost wave rolls out a moment later
+        SpellFx w; w.id = ++fxIds; w.kind = FX_NOVA2; w.a = feet; w.b = { r * 1.45f, 8.0f * mult * 0.6f }; w.life = 0.42f; w.rank = rank;
+        fx.push_back(w);
+    }
+    shake = std::max(shake, 0.06f + 0.035f * rank);
+    hitStop = std::max(hitStop, 0.02f + 0.01f * rank);
 }
 
-void Game::DropScroll(Vec at, int force) {
+void Game::DropScroll(Vec at, int force, bool allowUpgrade) {
     int pick = -1; bool upgrade = false;
     if (force >= 0 && pl.spellRank[force] == 0) pick = force;
     if (pick < 0) {
@@ -1120,7 +1351,8 @@ void Game::DropScroll(Vec at, int force) {
         for (int i = 0; i < NSPELL; ++i) (pl.spellRank[i] == 0 ? unknown : upgradable).push_back(i);
         for (const auto& s2 : scrolls)                     // don't drop a second copy of one already lying around
             unknown.erase(std::remove(unknown.begin(), unknown.end(), s2.spell), unknown.end());
-        upgradable.erase(std::remove_if(upgradable.begin(), upgradable.end(), [&](int i) { return pl.spellRank[i] >= SPELL_MAX_RANK; }), upgradable.end());
+        upgradable.erase(std::remove_if(upgradable.begin(), upgradable.end(), [&](int i) {
+            return !allowUpgrade || pl.spellRank[i] >= SPELL_MAX_RANK || pl.level < SpellRankLevel(pl.spellRank[i] + 1); }), upgradable.end());
         if (!unknown.empty()) pick = unknown[rng.Int(0, (int)unknown.size() - 1)];
         else if (!upgradable.empty()) { pick = upgradable[rng.Int(0, (int)upgradable.size() - 1)]; upgrade = true; }
     }
@@ -1130,25 +1362,45 @@ void Game::DropScroll(Vec at, int force) {
 }
 
 void Game::UpdateSpells(float dt) {
+    std::vector<Bolt> spawned;
     auto Explode = [&](Bolt& b, Enemy* direct) {
         b.alive = false;
+        const float radius = b.shard ? 28.0f : 36.0f + 12.0f * b.rank, burn = b.shard ? 1.0f : 1.6f + 0.4f * b.rank;
         for (auto& e : enemies) {
             if (!e.alive) continue;
             bool isDirect = &e == direct;
-            if (!isDirect && Dist(Center(e.box), b.pos) > 48 + e.box.w / 2) continue;
+            if (!isDirect && Dist(Center(e.box), b.pos) > radius + e.box.w / 2) continue;
             DamageEnemy(e, b.dmg * (isDirect ? 1.0f : 0.5f), false, b.vel.x < 0 ? -0.6f : 0.6f);
             if (!e.alive) continue;
-            e.burnT = isDirect ? 3.0f : 1.5f; e.burnDps = b.dmg * 0.25f; e.burnTick = 0.5f;
+            e.burnT = isDirect ? burn : burn * 0.5f; e.burnDps = b.dmg * 0.25f; e.burnTick = 0.5f;
         }
-        SpellFx f; f.id = ++fxIds; f.kind = 4; f.a = b.pos; f.life = 0.35f; fx.push_back(f);
-        Burst(b.pos, SPELLS[SP_FIRE].col, 16, 200);
-        Burst(b.pos, { 255, 230, 120, 255 }, 8, 120);
-        shake = std::max(shake, 0.06f);
+        SpellFx f; f.id = ++fxIds; f.kind = FX_EXPLODE; f.a = b.pos; f.life = 0.3f + 0.03f * b.rank; f.rank = b.shard ? 0 : b.rank; fx.push_back(f);
+        Burst(b.pos, SPELLS[SP_FIRE].col, b.shard ? 5 : 6 + 4 * b.rank, 140 + 25 * b.rank);
+        Burst(b.pos, { 255, 230, 120, 255 }, b.shard ? 2 : 3 + 2 * b.rank, 120);
+        shake = std::max(shake, b.shard ? 0.02f : 0.02f + 0.025f * b.rank);
+        if (!b.shard && b.rank >= 3) {                       // evolution: the bolt bursts into burning embers that arc out
+            const int n = b.rank >= 5 ? 5 : 3;
+            for (int i = 0; i < n; ++i) {
+                float a = -PI / 2 + (i - (n - 1) / 2.0f) * 0.55f;
+                Bolt s; s.shard = true; s.rank = b.rank; s.dmg = b.dmg * 0.3f; s.life = 0.9f;
+                s.pos = { b.pos.x - b.vel.x * 0.01f, b.pos.y - 6 }; s.vel = { std::cos(a) * 230.0f, std::sin(a) * 260.0f };
+                spawned.push_back(s);
+            }
+        }
+        if (!b.shard && b.rank >= 5) {                       // evolution: the ground where it lands keeps burning
+            int col = (int)(b.pos.x / TILE);
+            float gy = lvl.GroundYNear(col);
+            if (gy - b.pos.y < 3 * TILE) {
+                SpellFx fl; fl.id = ++fxIds; fl.kind = FX_FIREFIELD; fl.a = { b.pos.x, gy }; fl.b = { 60.0f, b.dmg * 0.35f }; fl.life = 3.5f; fl.rank = b.rank;
+                fx.push_back(fl);
+            }
+        }
     };
     for (auto& b : bolts) {
         b.life -= dt;
+        if (b.shard) b.vel.y += 700.0f * dt;                 // split embers arc down
         b.pos.x += b.vel.x * dt; b.pos.y += b.vel.y * dt;
-        if (rng.Chance(0.6f)) {                              // ember trail
+        if (rng.Chance(b.shard ? 0.3f : 0.3f + 0.1f * b.rank)) {   // ember trail
             Particle q; q.pos = { b.pos.x + rng.Float(-4, 4), b.pos.y + rng.Float(-4, 4) };
             q.vel = { -b.vel.x * 0.1f + rng.Float(-30, 30), rng.Float(-70, -20) }; q.maxLife = q.life = rng.Float(0.15f, 0.35f); q.size = 1.5f;
             q.col = rng.Chance(0.5f) ? Color{ 255, 120, 30, 255 } : Color{ 255, 210, 80, 255 }; parts.push_back(q);
@@ -1160,6 +1412,7 @@ void Game::UpdateSpells(float dt) {
             if (e.alive && b.pos.x >= e.box.x - 4 && b.pos.x <= e.box.x + e.box.w + 4 && b.pos.y >= e.box.y - 6 && b.pos.y <= e.box.y + e.box.h + 4) { Explode(b, &e); break; }
     }
     bolts.erase(std::remove_if(bolts.begin(), bolts.end(), [](const Bolt& b) { return !b.alive; }), bolts.end());
+    for (const auto& s : spawned) bolts.push_back(s);
 
     const Vec pc = Center(pl.box);
     for (auto& sc : scrolls) {
@@ -1189,7 +1442,31 @@ void Game::UpdateSpells(float dt) {
     }
     scrolls.erase(std::remove_if(scrolls.begin(), scrolls.end(), [](const Scroll& s2) { return !s2.alive; }), scrolls.end());
 
-    for (auto& f : fx) f.t += dt;
+    std::vector<SpellFx> addFx;                               // spawned while iterating
+    for (auto& f : fx) {
+        f.t += dt;
+        if (f.kind == FX_FIREFIELD) {                         // burning ground: sets anything standing in it alight
+            for (auto& e : enemies)
+                if (e.alive && !e.flying && std::fabs(Center(e.box).x - f.a.x) < f.b.x && std::fabs(e.box.y + e.box.h - f.a.y) < 24 && e.burnT < 0.6f) {
+                    e.burnT = 1.2f; e.burnDps = std::max(e.burnDps, f.b.y); e.burnTick = std::min(e.burnTick, 0.25f);
+                }
+        } else if (f.kind == FX_ICEFIELD) {                   // frozen ground: slows
+            for (auto& e : enemies)
+                if (e.alive && !e.flying && std::fabs(Center(e.box).x - f.a.x) < f.b.x && std::fabs(e.box.y + e.box.h - f.a.y) < 30) e.slowT = std::max(e.slowT, 0.5f);
+        } else if (f.kind == FX_NOVA2 && !f.done && f.t >= 0.35f) {   // the second frost wave
+            f.done = true;
+            for (auto& e : enemies) {
+                if (!e.alive || Dist(Center(e.box), f.a) > f.b.x + e.box.w / 2) continue;
+                DamageEnemy(e, f.b.y, false, Center(e.box).x < f.a.x ? -0.3f : 0.3f);
+                if (!e.alive) continue;
+                e.freezeT = std::max(e.freezeT, 0.8f); e.slowT = std::max(e.slowT, 2.5f); e.vel = { 0, 0 };
+            }
+            SpellFx w; w.id = ++fxIds; w.kind = SP_FROST; w.a = f.a; w.b = { f.b.x, 0 }; w.life = 0.55f; w.rank = 6;   // rank 6 = the wide second wave (visuals)
+            addFx.push_back(w);
+            shake = std::max(shake, 0.2f);
+        }
+    }
+    for (auto& w : addFx) fx.push_back(w);
     fx.erase(std::remove_if(fx.begin(), fx.end(), [](const SpellFx& f) { return f.t >= f.life; }), fx.end());
 }
 
@@ -1230,7 +1507,7 @@ void Game::UpdateClimbs(float dt) {
         int xp = 60 + 45 * depth;
         for (int k = 0; k < 5; ++k) { Orb o; o.pos = { cp.x, cp.y - 16 }; o.vel = { rng.Float(-140, 140), rng.Float(-320, -160) }; o.xp = xp / 5; orbs.push_back(o); }
         Orb h; h.pos = { cp.x, cp.y - 16 }; h.vel = { 0, -260 }; h.heal = true; orbs.push_back(h);
-        DropScroll({ cp.x, cp.y - 20 });
+        DropScroll({ cp.x, cp.y - 20 }, -1, true);
         pl.attrPoints += 1;
         pl.mana = pl.st.MaxMana();
         Notice("Treetop treasure!  Golden acorn: +1 attribute point", { 255, 215, 90, 255 });
@@ -1254,9 +1531,10 @@ void Game::DrawHud() {
 
     // spell bar: keys 1-4
     const int SZ = 24, GAP = 4, bx0 = 8, by = 40;
-    for (int i = 0; i < NSPELL; ++i) {
+    for (int slotK = 0; slotK < NSPELL; ++slotK) {
+        const int i = pl.slot[slotK];
         const SpellDef& d = SPELLS[i];
-        int x = bx0 + i * (SZ + GAP), cx = x + SZ / 2, cy = by + SZ / 2;
+        int x = bx0 + slotK * (SZ + GAP), cx = x + SZ / 2, cy = by + SZ / 2;
         bool known = pl.spellRank[i] > 0, ready = known && pl.spellCd[i] <= 0 && pl.mana >= d.cost;
         DrawRectangle(x, by, SZ, SZ, { 10, 10, 16, 190 });
         Color c = known ? d.col : Color{ 80, 80, 90, 255 };
@@ -1268,17 +1546,46 @@ void Game::DrawHud() {
         }
         if (!known) DrawText("?", cx - 3, cy - 5, 10, { 150, 150, 160, 255 });
         DrawRectangleLines(x, by, SZ, SZ, ready ? d.col : Color{ 90, 90, 100, 255 });
-        DrawText(TextFormat("%d", i + 1), x + 2, by + 1, 10, WHITE);
+        DrawText(TextFormat("%d", slotK + 1), x + 2, by + 1, 10, WHITE);
         if (known) {
             for (int k = 0; k < pl.spellRank[i]; ++k) DrawRectangle(x + 3 + k * 4, by + SZ - 4, 3, 2, d.col);
             DrawText(TextFormat("%d", (int)d.cost), x + SZ - MeasureText(TextFormat("%d", (int)d.cost), 10) - 2, by + 1, 10, { 140, 180, 255, 255 });
         }
     }
     if (msgT > 0) {
-        Color c = msgCol; c.a = (unsigned char)(255 * std::min(1.0f, msgT));
-        int w = MeasureText(msg.c_str(), 20);
-        DrawRectangle(VW / 2 - w / 2 - 8, 132, w + 16, 26, { 0, 0, 0, (unsigned char)(130 * std::min(1.0f, msgT)) });
-        DrawText(msg.c_str(), VW / 2 - w / 2, 135, 20, c);
+        // place the notice where it hides the least: score the top / middle / bottom bands against the hero and enemies
+        // (flying ones weigh more: the hawk fight happens up high), keep the current band unless another is clearly better
+        const int fs = 16, w = MeasureText(msg.c_str(), fs);
+        const float k = 1.33f;                                   // world px -> HUD px at the gameplay plane (camera fov / distance)
+        auto ToHud = [&](float wx, float wy) { return Vector2{ VW / 2.0f + (wx - cam.x) * k, VH / 2.0f + (wy - cam.y + 29) * k }; };
+        auto Cost = [&](float y) {
+            Rectangle band = { VW / 2.0f - w / 2.0f - 30, y - 18, (float)w + 60, 58 };
+            auto Hit = [&](const Box& b, float wgt) {
+                Vector2 a = ToHud(b.x, b.y), c = ToHud(b.x + b.w, b.y + b.h);
+                Rectangle r = { a.x - 10, a.y - 10, c.x - a.x + 20, c.y - a.y + 20 };
+                if (!CheckCollisionRecs(band, r)) return 0.0f;
+                Rectangle o = GetCollisionRec(band, r);
+                return o.width * o.height * wgt;
+            };
+            float cst = Hit(pl.box, 3.0f);
+            for (const auto& e : enemies) if (e.alive) cst += Hit(e.box, e.flying ? 4.0f : 1.5f);
+            if (banner > 0 && y < 120) cst += 1e6f;                // the depth title owns the top while it shows
+            return cst;
+        };
+        const float bands[3] = { 86.0f, 132.0f, (float)VH - 66 };
+        int cur = 1; float best = 1e30f, curCost = 0;
+        for (int i = 0; i < 3; ++i) { float c = Cost(bands[i]); if (std::fabs(bands[i] - msgTargetY) < 1) curCost = c; if (c < best) { best = c; cur = i; } }
+        if (msgTargetY < 0 || best < curCost * 0.6f - 50) msgTargetY = bands[cur];
+        msgY += (msgTargetY - msgY) * std::min(1.0f, GetFrameTime() * 10);
+        const float fade = std::min(1.0f, msgT);
+        Color c = msgCol; c.a = (unsigned char)(255 * fade);
+        DrawRectangle(VW / 2 - w / 2 - 8, (int)msgY - 3, w + 16, fs + 7, { 0, 0, 0, (unsigned char)(110 * fade) });
+        DrawText(msg.c_str(), VW / 2 - w / 2, (int)msgY, fs, c);
+    } else msgTargetY = -1;
+    if (NearCampfire() || NearRemains()) {                       // campfire / remains prompt
+        const char* t = NearRemains() ? "[F]  Search the remains" : "[F]  Rest & save";
+        float a = 0.75f + 0.25f * std::sin(time * 4);
+        DrawText(t, VW / 2 - MeasureText(t, 10) / 2, VH - 34, 10, { 255, 210, 140, (unsigned char)(255 * a) });
     }
 
     const char* right = TextFormat("Depth %d   Threat %.1f   Kills %d", depth, threat, kills);
@@ -1428,21 +1735,27 @@ void Game::DrawCharPanel() {
     Section("SPELLS", (float)CP_AX, CP_Y + 250.0f, (float)CP_AW);
     const char* shortName[NSPELL] = { "Firebolt", "Frost Nova", "Lightning", "Root Snare" };
     const bool canS = pl.skillPoints > 0;
-    for (int i = 0; i < NSPELL; ++i) {
-        Rectangle r = SpellRect(i);
+    for (int k = 0; k < NSPELL; ++k) {
+        const int i = pl.slot[k];                                  // card k shows the spell on key k+1
+        Rectangle r = SpellRect(k);
+        if (panelDrag == k) { Vector2 mm = VMouse(); r.x += mm.x - panelDragFrom.x; r.y += mm.y - panelDragFrom.y; }   // dragged card follows the mouse
         const SpellDef& d = SPELLS[i];
-        bool known = pl.spellRank[i] > 0, hov = panelHover == 5 + i, up = known && canS && pl.spellRank[i] < SPELL_MAX_RANK;
+        const int nextLv = pl.spellRank[i] < SPELL_MAX_RANK ? SpellRankLevel(pl.spellRank[i] + 1) : 0;
+        bool known = pl.spellRank[i] > 0, hov = panelHover == 5 + k, capped = known && pl.spellRank[i] < SPELL_MAX_RANK && pl.level < nextLv;
+        bool up = known && canS && pl.spellRank[i] < SPELL_MAX_RANK && !capped;
+        if (panelDrag >= 0 && panelDrag != k && hov) DrawRectangleLinesEx({ r.x - 3, r.y - 3, r.width + 6, r.height + 6 }, 2, { 255, 220, 120, 255 });   // drop target
         DrawRectangleRec(r, known ? Color{ 32, 30, 40, 255 } : Color{ 24, 22, 28, 255 });
         if (known) DrawRectangleGradientV((int)r.x, (int)r.y, (int)r.width, (int)r.height, { d.col.r, d.col.g, d.col.b, (unsigned char)(hov ? 50 : 28) }, { 0, 0, 0, 0 });
         DrawRectangleLinesEx(r, 1, known ? (hov ? d.col : Color{ (unsigned char)(d.col.r / 2), (unsigned char)(d.col.g / 2), (unsigned char)(d.col.b / 2), 255 }) : Color{ 60, 58, 66, 255 });
-        if (panelFlash[5 + i] > 0) DrawRectangleRec(r, { 255, 255, 255, (unsigned char)(160 * panelFlash[5 + i] / 0.35f) });
-        KeyCap(r.x + 3, r.y + 3, TextFormat("%d", i + 6), up);
+        if (panelFlash[5 + k] > 0) DrawRectangleRec(r, { 255, 255, 255, (unsigned char)(160 * panelFlash[5 + k] / 0.35f) });
+        KeyCap(r.x + 3, r.y + 3, TextFormat("%d", k + 1), true);       // the key that casts it
         if (known) {
             DrawSpellIcon(i, r.x + 12, r.y + 26, d.col, true);
             DrawText(shortName[i], (int)r.x + 25, (int)r.y + 4, 10, d.col);
             for (int k = 0; k < SPELL_MAX_RANK; ++k)
                 DrawRectangle((int)r.x + 25 + k * 7, (int)r.y + 17, 5, 4, k < pl.spellRank[i] ? d.col : Color{ 60, 58, 66, 255 });
-            DrawText(TextFormat("%d mana", (int)d.cost), (int)r.x + 25, (int)r.y + 25, 10, { 140, 180, 255, 255 });
+            if (capped && canS) DrawText(TextFormat("next: Lv %d", nextLv), (int)r.x + 25, (int)r.y + 25, 10, { 200, 140, 120, 255 });
+            else DrawText(TextFormat("%d mana", (int)d.cost), (int)r.x + 25, (int)r.y + 25, 10, { 140, 180, 255, 255 });
             if (up) { Vector2 pc = { r.x + r.width - 8, r.y + 8 }; DrawCircleV(pc, 5 + pulse, { 60, 110, 170, 230 }); DrawRectangle((int)pc.x - 3, (int)pc.y - 1, 6, 2, WHITE); DrawRectangle((int)pc.x - 1, (int)pc.y - 3, 2, 6, WHITE); }
         } else {                                                  // locked: padlock + hint
             float lx = r.x + 12, ly = r.y + 26;
@@ -1463,8 +1776,8 @@ void Game::DrawCharPanel() {
         fx += MeasureText(t, 10) + 14;
     };
     Hint("1-5", "spend attribute");
-    Hint("6-9", "rank up spell");
-    Hint("CLICK", "a card");
+    Hint("6-9 / CLICK", "rank up spell");
+    Hint("DRAG", "swap spell keys");
     Hint("C", "close");
 }
 
@@ -1476,13 +1789,23 @@ void Game::DrawOverlay() {
         DrawText("HOLLOWROOT", VW / 2 - MeasureText("HOLLOWROOT", 40) / 2, 70, 40, { 255, 230, 160, 255 });
         DrawText("prototype M0", VW / 2 - MeasureText("prototype M0", 10) / 2, 116, 10, LIGHTGRAY);
         const char* lines[] = { "A/D move    SPACE jump (grab ledges while falling, SPACE to pull up)", "Q / Left mouse  sword combo    W / Right mouse  bow (hold to charge)",
-                                "1-4 spells   E/SHIFT roll (hold SHIFT: sprint)   TAB target   C character   F11 full screen", "", "Press ENTER to descend" };
+                                "1-4 spells   E/SHIFT roll (hold SHIFT: sprint)   TAB target   C character   F11 full screen", "", "Press ENTER to descend      L  load game" };
         for (int i = 0; i < 5; ++i)
             DrawText(lines[i], VW / 2 - MeasureText(lines[i], 10) / 2, 170 + i * 18, 10, i == 4 ? Color{ 255, 220, 80, 255 } : WHITE);
+        {   // third-party art credits (CC-BY requires attribution; CC0 credited as thanks)
+            const char* c1 = "Hero & wolf models: Quaternius (CC0)";
+            const char* c2 = "Hawk model: \"Hawk Lp Rigged\" by Sherkiz, via Poly Pizza (CC BY 4.0)";
+            DrawText(c1, VW / 2 - MeasureText(c1, 10) / 2, VH - 30, 10, { 200, 200, 200, 200 });
+            DrawText(c2, VW / 2 - MeasureText(c2, 10) / 2, VH - 17, 10, { 200, 200, 200, 200 });
+        }
         break;
     }
     case State::Playing:   DrawHud(); break;
     case State::CharPanel: DrawHud(); DrawCharPanel(); break;
+    case State::Slots:
+        if (slotReturn == State::Playing) DrawHud();
+        DrawSlots();
+        break;
     case State::Paused:
         DrawHud();
         DrawRectangle(0, 0, VW, VH, { 0, 0, 0, 140 });
@@ -1494,7 +1817,7 @@ void Game::DrawOverlay() {
         DrawText("YOU DIED", VW / 2 - MeasureText("YOU DIED", 40) / 2, 110, 40, { 230, 60, 60, 255 });
         DrawText(TextFormat("Fell at depth %d with %d kills.  Lost %d XP (level kept).", depth, kills, lostXp),
                  VW / 2 - MeasureText(TextFormat("Fell at depth %d with %d kills.  Lost %d XP (level kept).", depth, kills, lostXp), 10) / 2, 165, 10, WHITE);
-        DrawText("Press ENTER for a new run", VW / 2 - MeasureText("Press ENTER for a new run", 10) / 2, 195, 10, { 255, 220, 80, 255 });
+        DrawText("Press ENTER for a new run      L  load game", VW / 2 - MeasureText("Press ENTER for a new run      L  load game", 10) / 2, 195, 10, { 255, 220, 80, 255 });
         break;
     }
 }
