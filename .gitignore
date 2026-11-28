@@ -1,0 +1,10 @@
+build/
+build-linux/
+build.log
+release/
+claude_run/
+Claude outputs/
+*.lnk
+sim_result.txt
+perf.txt
+/*.png

@@ -1,0 +1,9 @@
+# Hollowroot sprite sheet: wolf2
+cell 256 256
+pivot 128 244
+upp 0.0085938
+anim idle 0 4 4.0
+anim run 1 6 13.0
+anim windup 2 3 9.0
+anim lunge 3 3 10.0
+anim hurt 4 2 10.0

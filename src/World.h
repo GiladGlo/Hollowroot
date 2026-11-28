@@ -1,0 +1,47 @@
+// Hollowroot - tilemap, procedural level generation, tile collision
+#pragma once
+#include <cstdint>
+#include <vector>
+
+namespace world {
+
+constexpr int TILE    = 32;
+constexpr int CHUNK_W = 32;
+constexpr int CHUNK_H = 18;
+
+enum Tile : uint8_t { Empty = 0, Solid = 1, Platform = 2 };
+
+struct Vec { float x = 0, y = 0; };
+struct Box { float x = 0, y = 0, w = 0, h = 0; };
+
+struct Decor { float x, y, scale; int kind; };   // kind 0 = tree, 1 = bush, 2 = rock
+
+struct Level {
+    int depth = 1;
+    uint32_t seed = 0;
+    int w = 0, h = 0;
+    std::vector<uint8_t> tiles;
+    std::vector<int> surf;          // top surface row per column, -1 = pit
+    std::vector<Vec> spawns;        // wave markers (feet position)
+    std::vector<Decor> decor;
+    Vec start, exit;                // feet positions
+
+    uint8_t At(int x, int y) const {
+        if (x < 0 || x >= w) return Solid;      // side walls
+        if (y < 0 || y >= h) return Empty;      // open sky / bottomless pit
+        return tiles[(size_t)y * w + x];
+    }
+    bool IsSolid(int x, int y) const { return At(x, y) == Solid; }
+    float PixelW() const { return (float)w * TILE; }
+    float PixelH() const { return (float)h * TILE; }
+    // y (px) of the ground surface at or near column, searching right; returns -1 if none
+    float GroundYNear(int col, int* outCol = nullptr) const;
+};
+
+Level Generate(uint32_t seed, int depth);
+bool  Validate(const Level& L, const char** why = nullptr);
+
+// Axis-separated AABB move. dropThrough lets the body fall through one-way platforms.
+void MoveAndCollide(const Level& L, Box& b, Vec& v, float dt, bool& onGround, bool dropThrough);
+
+} // namespace world

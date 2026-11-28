@@ -1,0 +1,4 @@
+Hollowroot: 2.5D roguelite side-scroller (raylib, C++20)
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_011g5E2cRKbA2DzSComboX5r
