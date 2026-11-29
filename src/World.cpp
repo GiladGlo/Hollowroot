@@ -27,12 +27,43 @@ static Level TryGenerate(uint32_t seed, int depth) {
     // 1) Ground profile: random walk of segments, with occasional jumpable pits
     int hgt = 12 + SKY_ROWS, x = 0;
     bool afterGap = false;
+    const bool cave = Region(depth) == 1;
     while (x < L.w) {
         const bool middle = x > 12 && x < L.w - 14;
-        if (middle && !afterGap && r.Chance(0.18f)) {
-            int gw = r.Int(2, 3);
+        if (middle && !afterGap && r.Chance(cave ? 0.42f : 0.18f)) {
+            // caves: chasms are the signature hazard - wider gaps, and sometimes a broken run of
+            // stone pillars rising out of the abyss to hop across
+            if (cave && r.Chance(0.35f) && x + 12 < L.w - 14) {
+                int hops = r.Int(2, 3);
+                for (int h = 0; h < hops; ++h) {
+                    int gw = r.Int(2, 4);
+                    for (int i = 0; i < gw && x < L.w; ++i) L.surf[x++] = -1;
+                    hgt = std::clamp(hgt + r.Int(-1, 1), 8 + SKY_ROWS, 15 + SKY_ROWS);
+                    if (h == hops - 1) break;
+                    int pw = 2;                                                   // the pillar top
+                    for (int i = 0; i < pw && x < L.w; ++i) L.surf[x++] = hgt;
+                }
+                afterGap = true;
+                continue;
+            }
+            // a wide chasm spanned by a plank bridge (caves often, the forest now and then)
+            if (r.Chance(cave ? 0.28f : 0.12f) && x + 10 < L.w - 14) {
+                int gw = r.Int(5, 8);
+                L.bridges.push_back({ x, x + gw - 1, hgt });
+                for (int i = 0; i < gw && x < L.w; ++i) L.surf[x++] = -1;
+                afterGap = true;                                         // the far bank is level with the bridge
+                continue;
+            }
+            int gw = cave ? r.Int(2, 4) : r.Int(2, 3);
             for (int i = 0; i < gw && x < L.w; ++i) L.surf[x++] = -1;
             hgt = std::clamp(hgt + r.Int(-1, 2), 8 + SKY_ROWS, 15 + SKY_ROWS);          // landing rises at most 1
+            afterGap = true;
+            continue;
+        }
+        if (cave && middle && !afterGap && hgt < 15 + SKY_ROWS && r.Chance(0.13f)) {   // a lava flow crossing the path, in a shallow trench
+            int lw = r.Int(2, 3);
+            L.lava.push_back({ x, x + lw - 1, hgt });
+            for (int i = 0; i < lw && x < L.w; ++i) L.surf[x++] = hgt + 1;
             afterGap = true;
             continue;
         }
@@ -50,6 +81,9 @@ static Level TryGenerate(uint32_t seed, int depth) {
         if (!r.Chance(0.7f)) continue;
         int px = c * CHUNK_W + r.Int(4, 22), len = r.Int(3, 6);
         int base = 99;
+        bool overLava = false;
+        for (int i = -1; i <= len; ++i) if (L.IsLava(px + i)) overLava = true;
+        if (overLava) continue;                                  // nothing hangs over a lava flow (its stone pillar would stand in it)
         for (int i = 0; i < len; ++i) if (L.surf[px + i] >= 0) base = std::min(base, L.surf[px + i]);
         if (base == 99) base = 12 + SKY_ROWS;
         int py = base - 3;                                     // reachable by jumping up beside it
@@ -60,7 +94,7 @@ static Level TryGenerate(uint32_t seed, int depth) {
 
     // 2b) Climbing trees: a giant trunk with branches zig-zagging up 3 rows at a time (a max jump is ~3.5 rows).
     //     Lower branches are long; higher ones get short, set further out, and some are rotten (they break).
-    const int nClimb = chunks >= 11 ? 2 : 1;
+    const int nClimb = Region(depth) != 0 ? 0 : chunks >= 11 ? 2 : 1;   // giant climbing trees grow only in the forest
     for (int k = 0; k < nClimb; ++k) {
         int cLo = 2 + k * (chunks - 4) / nClimb, cHi = 2 + (k + 1) * (chunks - 4) / nClimb - 1;
         for (int attempt = 0; attempt < 30; ++attempt) {
@@ -90,9 +124,13 @@ static Level TryGenerate(uint32_t seed, int depth) {
         }
     }
 
+    for (const auto& b : L.bridges)
+        for (int xx = b.x0; xx <= b.x1; ++xx) L.tiles[(size_t)b.row * L.w + xx] = Platform;
+
     // 3) Wave markers: one per middle chunk
     for (int c = 1; c < chunks - 1; ++c) {
         int col = c * CHUNK_W + r.Int(8, 24), found = col;
+        while (col < L.w - 5 && (L.surf[col] < 0 || L.IsLava(col))) ++col;       // never on lava or a bridge
         float gy = L.GroundYNear(col, &found);
         L.spawns.push_back({ found * (float)TILE + TILE / 2.0f, gy });
     }
@@ -101,6 +139,7 @@ static Level TryGenerate(uint32_t seed, int depth) {
     for (int c = 0; c < L.w; ++c) {
         if (L.surf[c] < 0) continue;
         float roll = r.Float();
+        if (L.IsLava(c) || L.IsLava(c - 1) || L.IsLava(c + 1)) continue;
         if (roll < 0.10f)      L.decor.push_back({ c * (float)TILE + 16, L.surf[c] * (float)TILE, r.Float(0.8f, 1.4f), 0 });
         else if (roll < 0.22f) L.decor.push_back({ c * (float)TILE + 16, L.surf[c] * (float)TILE, r.Float(0.7f, 1.2f), 1 });
         else if (roll < 0.27f) {
@@ -131,9 +170,17 @@ bool Validate(const Level& L, const char** why) {
         if (L.surf[x] < 0) continue;
         int gap = x - lastX - 1, rise = lastS - L.surf[x];
         if (gap == 0 && rise > 3) return fail("step too high");
-        if (gap > 0 && (gap > 4 || rise > 1)) return fail("pit not jumpable");
+        bool bridged = false;
+        for (const auto& b : L.bridges) if (b.x0 == lastX + 1 && b.x1 == x - 1 && b.row == L.surf[x] && b.row == lastS) bridged = true;
+        if (gap > 0 && !bridged && (gap > 4 || rise > 1)) return fail("pit not jumpable");
         lastX = x; lastS = L.surf[x];
     }
+    for (const auto& l : L.lava) {
+        if (L.surf[l.x0 - 1] < 0 || L.surf[l.x1 + 1] < 0 || L.surf[l.x0 - 1] != L.surf[l.x1 + 1]) return fail("lava banks uneven");
+        for (int xx = l.x0; xx <= l.x1; ++xx) if (L.surf[xx] != l.row + 1) return fail("lava trench broken");
+    }
+    for (const auto& b : L.bridges)
+        for (int xx = b.x0; xx <= b.x1; ++xx) if (L.At(xx, b.row) != Platform) return fail("bridge missing planks");
     if (L.spawns.empty()) return fail("no spawns");
     for (const auto& t : L.climbs) if (t.topRow <= 0) return fail("climbing tree without a top");
     return true;

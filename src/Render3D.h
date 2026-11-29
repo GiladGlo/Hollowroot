@@ -117,11 +117,24 @@ private:
     uint32_t builtSeed = 0;
     int builtDepth = -1, levelRows = 0;
 
-    RenderTexture2D scene{}, shadow{};
+    RenderTexture2D scene{}, shadow{}, fxRT{};               // fxRT: screen-size image for the FXAA pass
+    Shader fxaa{}; int fxW = 0, fxH = 0;
     int sceneW = 0, sceneH = 0;
     Camera3D cam{}, lightCam{};
     bool shadowPass = false;
-    bool supersample = true;          // F5 toggles
+    int region = 0;
+public:
+    struct CaveCrystal { Vector3 p; float h, w, ry, tx, tz; Color c; bool light; };
+private:
+    std::vector<CaveCrystal> caveCrystals;
+    std::vector<float> caveCeil;                             // cave ceiling height per column
+    void DrawCaveCrystals(const Game& g);
+    struct LavaSpan { float x0, x1, y; };
+    std::vector<LavaSpan> lavaSpans;                          // lava flows crossing the path (surface height y)
+    Texture2D lavaTex{};
+    void DrawLava(const Game& g);
+    void CaveLights(const Game& g);                                          // 0 forest, 1 crystal caves, 2 ruins deep (world::Region)
+    float ssUsed = 1;                 // supersampling factor in use (graphics quality: Low 1x, High up to 2x within 4K, Ultra 2x)
     float curEmissive = -1, playerYaw = -20, runPhase = 0, frameDt = 0;
 
     // per-frame palette
@@ -149,7 +162,7 @@ private:
     struct Rig { Model m{}; std::vector<RigClip> clips; std::vector<int> map; ModelAnimation scratch{}; std::vector<Transform> pose; Transform* ptr = nullptr;
                  float fit = 1, base = 0; Vector3 center{}; bool ok = false; };
     struct Corpse { Enemy e{}; CreatureAnim s; float age = 0; };
-    Rig wolfRig, hawkRig;
+    Rig wolfRig, hawkRig, spiderRig;
     struct Humanoid { std::vector<Model> m; std::vector<std::vector<int>> map; std::vector<std::vector<Transform>> pose;
                       std::vector<Transform*> ptr; std::vector<ModelAnimation> scratch; std::vector<Transform> world; bool ok = false; };
     Humanoid goblinH;                                         // goblins: the hero's base body re-coloured, driven by hero_anims.bin
@@ -166,6 +179,9 @@ private:
     void DrawHawkRig(const Game& g, const Enemy& e, CreatureAnim& s);
     void DrawCorpses(const Game& g);
     void DrawGoblinRig(const Game& g, const Enemy& e, CreatureAnim& s, float sink = 0);
+    void DrawSpiderRig(const Game& g, const Enemy& e, CreatureAnim& s, float sink = 0, float deadT = -1);
+    void DrawLizardRig(const Game& g, const Enemy& e, CreatureAnim& s, float sink = 0);
+    void DrawSpear(Vector3 base, Vector3 dir, float len, Color shaft);
     void DrawRocks(const Game& g);
     // ---- skinned hero (Quaternius CC0 character + retargeted animation library)
     struct HeroAnim { std::string name; int frames = 0; float fps = 30; std::vector<Transform> pose; };

@@ -472,7 +472,7 @@ void main() {
 
 const char* GROUND_FS = R"(#version 330
 in vec3 fragPos; in vec3 fragNormal; in vec4 fragColor; in vec2 fragMask;
-uniform sampler2D texture0; uniform vec4 colDiffuse;
+uniform sampler2D texture0; uniform vec4 colDiffuse; uniform int underground;
 uniform vec3 sunDir; uniform vec3 sunColor; uniform vec3 skyAmb; uniform vec3 groundAmb;
 uniform vec3 fogColor; uniform float fogNear; uniform float fogFar; uniform vec3 viewPos;
 uniform mat4 lightVP; uniform sampler2D shadowMap; uniform float shadowTexel;
@@ -513,6 +513,7 @@ void main() {
     vec2 pTop = fragPos.xz * 0.55, pFront = fragPos.xy * vec2(0.62, 0.55), pSide = fragPos.zy * vec2(0.62, 0.55);
     vec4 top = Mat(0, 1, pTop, fragMask.x);
     top = mix(top, Cell(3, pTop), litter * (1.0 - fragMask.x) * 0.8);
+    if (underground == 1) top = mix(Mat(1, 2, pTop, fragMask.y), Cell(1, pTop), fragMask.x * 0.6);   // caves / ruins: rock and gravel, no grass or leaf litter
     vec4 front = Mat(1, 2, pFront, fragMask.y);
     vec4 side = Mat(1, 2, pSide, fragMask.y);
     vec4 tex = top * w.y + front * w.z + side * w.x;

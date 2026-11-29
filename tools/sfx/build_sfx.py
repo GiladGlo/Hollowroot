@@ -99,6 +99,7 @@ M = {
     'ui_open':     ([K2 + 'bookOpen.ogg'], -10, 0.8, {}),
     'portal':      ([S1 + 'magical_1_0.ogg'], -6, 2.0, {}),
     'owl':         (['oga/birdsCrickets/birdsCrickets/birdNight.wav'], -12, 1.0, {}),
+    'drip':        (['oga/water-splash-slime-sfx/bubble_0*.ogg', 'oga/water-splash-slime-sfx/splash_0[1-3].ogg'], -16, 0.6, {}),
     'bird':        (['oga/forest_birds/Forest Birds/Forest Birds [1-9].wav'], -16, 3.0, {}),
 }
 LOOPS = {   # name: (file, peak dB, seconds)
@@ -107,7 +108,7 @@ LOOPS = {   # name: (file, peak dB, seconds)
     'amb_water':  ('oga/sfx_100_v2/sfx100v2_loop_water_01.ogg', -16, 6.3),
     'campfire':   ('oga/single/fire-1.wav', -10, 2.8),
 }
-for f in glob.glob(os.path.join(O, '*.ogg')): os.remove(f)
+# (existing files are overwritten in place)
 for name, (pats, pk, mx, opt) in M.items():
     files = sorted(set(sum([glob.glob(os.path.join(A, p)) for p in pats], [])))
     files = [f for f in files if '__MACOSX' not in f][:6]

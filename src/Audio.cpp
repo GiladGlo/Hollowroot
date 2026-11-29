@@ -4,6 +4,7 @@
 // few aliases so the same sound can overlap. Effects are panned and faded by their distance from the camera.
 #include "Audio.h"
 #include "Game.h"
+#include "World.h"
 #include <cmath>
 #include <algorithm>
 #include <string>
@@ -98,7 +99,9 @@ void Audio::Update(Game& g, float dt) {
 
     // ---- ambience: day birds / night crickets by depth, the stream, the campfire when near; random distant calls
     const bool playing = g.state != State::Title;
-    const float night = std::clamp((float)g.depth - 3.0f, 0.0f, 1.0f);
+    const int region = world::Region(g.depth);
+    const float night = region == 0 ? (world::RegionStep(g.depth) == 2 ? 1.0f : 0.0f) : 1.0f;
+    const bool under = region != 0;                               // caves & ruins: no birds or crickets; water and drips echo
     auto Target = [&](const char* n, float v) {
         auto it = loops.find(n);
         if (it == loops.end()) return;
@@ -114,9 +117,9 @@ void Audio::Update(Game& g, float dt) {
         fire = std::clamp(1.0f - (d - 40.0f) / 320.0f, 0.0f, 1.0f);
     }
     const float calm = g.state == State::Paused ? 0.35f : 1.0f;
-    Target("amb_day", 0.55f * (1 - night) * calm);
-    Target("amb_night", 0.6f * (0.15f + 0.85f * night) * calm);
-    Target("amb_water", 0.22f * calm);
+    Target("amb_day", under ? 0.0f : 0.55f * (1 - night) * calm);
+    Target("amb_night", under ? 0.0f : 0.6f * (0.15f + 0.85f * night) * calm);
+    Target("amb_water", (under ? 0.45f : 0.22f) * calm);
     Target("campfire", 0.9f * fire * calm);
     if (playing && g.state == State::Playing) {
         callT -= dt;
@@ -125,7 +128,8 @@ void Audio::Update(Game& g, float dt) {
             const float u = ((rng >> 8) & 0xFFFF) / 65535.0f;
             callT = 6.0f + 10.0f * u;
             const float pan = 0.2f + 0.6f * u;
-            if (night > 0.5f) Play(u < 0.6f ? "owl" : "howl", u < 0.6f ? 0.35f : 0.18f, u < 0.6f ? 1.0f : 0.9f, pan);
+            if (under) { callT *= 0.25f; Play("drip", 0.25f + 0.2f * u, 0.8f + 0.5f * u, pan); }
+            else if (night > 0.5f) Play(u < 0.6f ? "owl" : "howl", u < 0.6f ? 0.35f : 0.18f, u < 0.6f ? 1.0f : 0.9f, pan);
             else Play("bird", 0.28f, 0.95f + 0.1f * u, pan);
         }
     }
@@ -137,7 +141,7 @@ void Audio::Update(Game& g, float dt) {
 void Audio::UpdateMusic(Game& g, float dt) {
     if (music.empty()) return;
     const bool title = g.state == State::Title || (g.state == State::Slots && g.slotReturn == State::Title);
-    const bool night = g.depth >= 4;
+    const bool night = world::Region(g.depth) != 0 || world::RegionStep(g.depth) == 2;
     const char* pairA = night ? "night1" : "day1";
     const char* pairB = night ? "night2" : "day2";
     if (!title && (explore.empty() || (explore != pairA && explore != pairB))) explore = (g.depth % 2) ? pairA : pairB;

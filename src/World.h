@@ -10,6 +10,10 @@ constexpr int CHUNK_W = 32;
 constexpr int CHUNK_H = 18;
 constexpr int SKY_ROWS = 12;   // extra open rows above the ground band (room for the climbing trees)
 
+// regions, 3 depths each: 0 Whispering Forest (day, dusk, night), 1 Crystal Caves, 2 Ruins Deep. Past depth 9 they repeat.
+inline int Region(int depth) { return ((depth - 1) / 3) % 3; }
+inline int RegionStep(int depth) { return (depth - 1) % 3; }     // 0..2 within the region
+
 enum Tile : uint8_t { Empty = 0, Solid = 1, Platform = 2 };
 
 struct Vec { float x = 0, y = 0; };
@@ -29,7 +33,12 @@ struct Level {
     std::vector<Decor> decor;
     std::vector<ClimbTree> climbs;
     std::vector<Crumble> crumbles;
+    struct Span { int x0, x1, row; };
+    std::vector<Span> lava;         // lava flows crossing the path: columns x0..x1 (a trench one row deep), row = lava surface row
+    std::vector<Span> bridges;      // plank bridges over chasms: platform tiles x0..x1 on row
     Vec start, exit;                // feet positions
+
+    bool IsLava(int x) const { for (const auto& l : lava) if (x >= l.x0 && x <= l.x1) return true; return false; }
 
     uint8_t At(int x, int y) const {
         if (x < 0 || x >= w) return Solid;      // side walls

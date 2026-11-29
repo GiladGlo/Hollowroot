@@ -89,6 +89,7 @@ void Renderer::LoadHero() {
 // front edge (z) of the platform at a tile, matching how Build() dressed it: a branch, a treehouse deck or a shelf fungus
 float Renderer::PlatformFrontZ(const Game& g, int col, int row, float px) const {   // px: world x (units)
     const world::Level& L = g.lvl;
+    if (world::Region(g.depth) == 1) return 0.3f;                  // cave rock ledge
     for (const auto& t : L.climbs) if (col >= t.cx - 7 && col <= t.cx + 7 && row >= t.topRow && row < t.groundRow) return -0.15f;   // climbing-tree branch
     int x = col, xe = col;
     while (x > 0 && L.At(x - 1, row) == world::Platform) --x;
@@ -125,6 +126,7 @@ void Renderer::UpdateHero(const Game& g) {
         float dur = p.combo == 3 ? 0.36f : 0.28f;
         clip = "Sword_Attack"; prog = 1.0f - p.attackT / dur; a0 = 0.18f; a1 = 0.62f; fade = 0.05f;
     }
+    else if (bowOn && moving) { clip = "Walk_Loop"; rate = std::fabs(p.vel.x) / 70.0f * ((p.vel.x > 0) == (p.facing > 0) ? 1.0f : -1.0f); fade = 0.12f; }   // legs walk, the upper body aims (layered below)
     else if (bowOn) { clip = "Pistol_Aim_Neutral"; prog = 0.5f; fade = 0.08f; }
     else if (p.castT > 0) { clip = "Spell_Simple_Shoot"; prog = 1.0f - p.castT / (p.castSpell == SP_FROST ? 0.5f : 0.3f); fade = 0.06f; }
     else if (p.hurtFlash > 0) { clip = "Hit_Chest"; prog = 0.45f; fade = 0.05f; }
@@ -155,18 +157,35 @@ void Renderer::UpdateHero(const Game& g) {
         float u = a0 + (a1 - a0) * std::clamp(prog, 0.0f, 1.0f);
         Sample(A, u * (A.frames - 1) / A.fps, false, cur);
     } else {
-        heroAnimT += dt * std::clamp(rate, 0.4f, 2.2f);
+        heroAnimT += dt * (rate < 0 ? -std::clamp(-rate, 0.4f, 2.2f) : std::clamp(rate, 0.4f, 2.2f));
+        if (heroAnimT < 0) heroAnimT += 100.0f;
         Sample(A, heroAnimT, true, cur);
     }
     // bow: blend toward the up / down aim poses by the aim angle
     if (bowOn) {
+        std::vector<Transform> aim;                       // the aiming upper-body pose (neutral, tilted toward up / down)
+        int neu = HeroAnimId("Pistol_Aim_Neutral");
+        if (moving && neu >= 0) Sample(heroAnims[neu], 0.5f * (heroAnims[neu].frames - 1) / heroAnims[neu].fps, false, aim);
+        else aim = cur;
         float ang = p.aimAng;
         int other = HeroAnimId(ang > 0 ? "Pistol_Aim_Up" : "Pistol_Aim_Down");
         if (other >= 0) {
             std::vector<Transform> o; Sample(heroAnims[other], 0.1f, false, o);
             float u = std::clamp(std::fabs(ang) / 0.9f, 0.0f, 1.0f);
-            for (int b = 0; b < nb; ++b) cur[b] = HLerp(cur[b], o[b], u);
+            for (int b = 0; b < nb; ++b) aim[b] = HLerp(aim[b], o[b], u);
         }
+        const int sp = HeroBone("spine_01");
+        if (moving && sp >= 0) {                          // layer: keep the walking legs/hips, graft the aiming spine, arms and head onto them
+            const Quaternion qd = QuaternionSlerp(QuaternionIdentity(), QuaternionMultiply(cur[sp].rotation, QuaternionInvert(aim[sp].rotation)), 0.35f);
+            const Vector3 pa = aim[sp].translation, pl2 = cur[sp].translation;
+            for (int b = 0; b < nb; ++b) {
+                int x = b; bool in = false;
+                while (x >= 0) { if (x == sp) { in = true; break; } x = heroParent[x]; }
+                if (!in) continue;
+                cur[b].translation = Vector3Add(pl2, Vector3RotateByQuaternion(Vector3Subtract(aim[b].translation, pa), qd));
+                cur[b].rotation = QuaternionNormalize(QuaternionMultiply(qd, aim[b].rotation));
+            }
+        } else cur = aim;
     }
     // keep the clip in place: the game moves the body; animation root drift would fight it
     int pel = HeroBone("pelvis");

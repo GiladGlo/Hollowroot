@@ -15,6 +15,7 @@ static int SelfTest() {
     auto check = [&](bool ok, const char* what) { std::printf("[%s] %s\n", ok ? " OK " : "FAIL", what); if (!ok) ++fails; };
     check(rpg::XpToNext(1) == 100, "XP L1->2 = 100");
     { Game bg; check(bg.TestBranchDrop(), "Branch: Down hangs below it, Down again drops through"); }
+    { Game lg; check(lg.TestLava(), "Lava: burns a quarter of max HP and throws the hero back onto the bank"); }
     { Game sg; check(sg.TestSaveLoad(), "Save game: a saved run (seed, depth, level, stats, spells) loads back exactly"); }
     { Game lg; check(lg.TestLedgeGrab(), "Ledge grab: hang while falling past a branch, jump pulls up onto it"); }
     check(rpg::XpToNext(10) == 3981, "XP L10->11 = 3981");
@@ -77,6 +78,7 @@ static void GpuLog(int level, const char* text, va_list args) {
 int main(int argc, char** argv) {
     bool shot = false;
     int shotFrame = 150, startDepth = 1;
+    bool cavesStart = false;
     bool botMode = false, bake = false, shotBow = false;
     int platK = -1, climbK = -1;
     int bowShots = 0, seqStart = 0, seqStep = 0, seqN = 0, seqFrame = 0;
@@ -102,6 +104,7 @@ int main(int argc, char** argv) {
         if (std::strcmp(argv[i], "--cast") == 0 && i + 1 < argc) castK = std::atoi(argv[i + 1]);
         if (std::strcmp(argv[i], "--lead") == 0 && i + 1 < argc) castLead = std::atoi(argv[i + 1]);   // frames between the cast and the capture; --cast 5 = ground explosion   // with --shot: cast spell N (0-3) just before the capture
         if (std::strcmp(argv[i], "--perf") == 0 && i + 1 < argc) perfFrames = std::atoi(argv[i + 1]);   // bot play N frames, write perf.txt   // write pose-reference sprite sheets to assets/pose_refs
+        if (std::strcmp(argv[i], "--caves") == 0) cavesStart = true;     // debug: begin play in the Crystal Caves
         if (std::strcmp(argv[i], "--depth") == 0 && i + 1 < argc) startDepth = std::max(1, std::atoi(argv[i + 1]));
         if (std::strcmp(argv[i], "--shot") == 0) { shot = true; if (i + 1 < argc) shotFrame = std::atoi(argv[i + 1]); if (shotFrame <= 0) shotFrame = 150; }   // play 2.5 s next to a wave, save shot.png, quit
     }
@@ -137,17 +140,24 @@ int main(int argc, char** argv) {
     for (int i = 1; i < argc; ++i) if (std::strcmp(argv[i], "--nobot") == 0) botMode = false;   // e.g. --seq without the bot playing
     game.bot = botMode;
     if (shot || botMode || seqStep > 0) game.DebugStartAtWave(startDepth);
+    if (cavesStart) game.DebugJumpRegion();
     if (platK >= 0) game.DebugWarpToPlatform(platK);
     if (climbK >= 0) game.DebugWarpToClimb(climbK);
     for (int i = 1; i < argc; ++i) if (std::strcmp(argv[i], "--hang") == 0) game.DebugHang();
     for (int i = 1; i < argc; ++i) if (std::strcmp(argv[i], "--hangunder") == 0) game.DebugHangUnder();
+    for (int i = 1; i < argc; ++i) if (std::strcmp(argv[i], "--calm") == 0) game.DebugCalm();
+    for (int i = 1; i + 1 < argc; ++i) if (std::strcmp(argv[i], "--wolves") == 0) game.DebugWolves(std::atoi(argv[i + 1]));     // spawn N wolves / spiders ahead
     for (int i = 1; i + 1 < argc; ++i) if (std::strcmp(argv[i], "--goblins") == 0) game.DebugGoblins(std::atoi(argv[i + 1]));   // spawn N goblins ahead
     for (int i = 1; i + 1 < argc; ++i) if (std::strcmp(argv[i], "--remains") == 0) game.DebugAtRemains(std::atoi(argv[i + 1]));   // stand by the fallen adventurer (1 = search)
+    for (int i = 1; i < argc; ++i) if (std::strcmp(argv[i], "--bowwalk") == 0) { game.debugHoldBow = true; game.debugWalk = true; }   // walk right with the bow drawn
     for (int i = 1; i + 1 < argc; ++i) if (std::strcmp(argv[i], "--pause") == 0) game.DebugPause(std::atoi(argv[i + 1]));   // 0 pause menu, 1 title sound options
     for (int i = 1; i < argc; ++i) if (std::strcmp(argv[i], "--swapkeys") == 0) game.DebugSwapKeys();
     for (int i = 1; i + 1 < argc; ++i) if (std::strcmp(argv[i], "--rank") == 0) game.DebugRanks(std::atoi(argv[i + 1]));     // all spells at rank N (with --spells)
     for (int i = 1; i + 1 < argc; ++i) if (std::strcmp(argv[i], "--fire") == 0) game.DebugAtFire(std::atoi(argv[i + 1]));     // stand at the campfire (1 save menu, 2 load menu)
     for (int i = 1; i + 1 < argc; ++i) if (std::strcmp(argv[i], "--notice") == 0) game.DebugNotice(argv[i + 1]);
+    for (int i = 1; i + 1 < argc; ++i) if (std::strcmp(argv[i], "--lava") == 0) game.DebugAtSpan(false, std::atoi(argv[i + 1]));   // stand before the k-th lava flow
+    for (int i = 1; i + 1 < argc; ++i) if (std::strcmp(argv[i], "--bridge") == 0) game.DebugAtSpan(true, std::atoi(argv[i + 1]));  // stand before the k-th bridge
+    for (int i = 1; i + 1 < argc; ++i) if (std::strcmp(argv[i], "--pit") == 0) game.DebugPit(std::atoi(argv[i + 1]));     // stand at the lip of the k-th pit
     for (int i = 1; i + 1 < argc; ++i) if (std::strcmp(argv[i], "--step") == 0) game.DebugStep(std::atoi(argv[i + 1]));   // stand next to the k-th 2+ row drop
     double perfStart = 0, worst = 0;
     std::string spikes;

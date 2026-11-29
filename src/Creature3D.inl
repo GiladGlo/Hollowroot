@@ -100,6 +100,11 @@ void Renderer::LoadCreatures() {
         wolfRig.base = -bb.min.y;
     }
     LoadGoblinHuman();
+    if (LoadRig(spiderRig, "spider.glb")) {                         // "Alien Bug Animated" by CDmir (CC0) as the cave spider
+        BoundingBox bb = GetModelBoundingBox(spiderRig.m);
+        spiderRig.fit = 1.05f / std::max(0.01f, bb.max.z - bb.min.z);   // body length
+        spiderRig.base = -bb.min.y;
+    }
     if (LoadRig(hawkRig, "hawk.glb")) {
         BoundingBox bb = GetModelBoundingBox(hawkRig.m);
         hawkRig.fit = 1.9f / std::max(0.01f, bb.max.x - bb.min.x);   // wingspan
@@ -119,18 +124,33 @@ void Renderer::UpdateCreatures(const Game& g) {
             int fly = RigAnim(hawkRig, "Fly");
             float rate = e.freezeT > 0 ? 0.0f : e.bstate == 2 ? 0.25f : e.bstate == 1 ? 1.8f : e.bstate == 3 ? 1.4f : 1.0f;
             SetClip(s, fly, true, rate);
-        } else if (e.kind == 1) {
+        } else if (e.kind == 2) {
+            if (!spiderRig.ok) continue;
+            const float sp = std::fabs(e.vel.x) / std::max(0.5f, e.scale);
+            if (e.freezeT > 0 || e.stunT > 0) s.rate = 0;
+            else if (e.hurtT > 0 && !s.hurt) SetClip(s, RigAnim(spiderRig, "Attack.001"), false, 2.2f, true);   // flinch
+            else if (e.hurtT > 0 && s.hurt) {}
+            else if (e.ai == Enemy::Windup) SetClip(s, RigAnim(spiderRig, "Attack.000"), false, 0.8f);         // rears up...
+            else if (e.ai == Enemy::Lunge) SetClip(s, RigAnim(spiderRig, "Attack.000"), false, 1.8f);          // ...and strikes
+            else if (sp > 15 || !e.onGround) SetClip(s, RigAnim(spiderRig, "Run"), true, std::clamp(sp / 150.0f, 0.6f, 2.0f));
+            else SetClip(s, RigAnim(spiderRig, "Idle"), true, 1.0f);
+            s.hurt = e.hurtT > 0;
+        } else if (e.kind == 1 || e.kind == 3) {
             if (!goblinH.ok) continue;
+            const bool liz = e.kind == 3;
             const float sp = std::fabs(e.vel.x) / std::max(0.5f, e.scale);
             if (e.freezeT > 0 || e.stunT > 0) s.rate = 0;
             else if (e.hurtT > 0 && !s.hurt) SetClip(s, HeroAnimId("Hit_Chest"), false, 1.4f, true);
             else if (e.hurtT > 0 && s.hurt) {}
-            else if (e.ai == Enemy::Windup) SetClip(s, HeroAnimId("Spell_Simple_Enter"), false, 0.9f);          // rock raised over the shoulder...
+            else if (liz && e.ai == Enemy::Windup && e.bstate == 1) SetClip(s, HeroAnimId("Punch_Enter"), false, 1.0f);   // spear drawn back...
+            else if (liz && e.ai == Enemy::Recover && s.cur == HeroAnimId("Punch_Enter")) SetClip(s, HeroAnimId("Punch_Cross"), false, 1.6f);   // ...and thrust
+            else if (liz && e.ai == Enemy::Recover && s.cur == HeroAnimId("Punch_Cross")) {}
+            else if (e.ai == Enemy::Windup) SetClip(s, HeroAnimId("Spell_Simple_Enter"), false, 0.9f);          // rock / spear raised over the shoulder...
             else if (e.ai == Enemy::Recover) SetClip(s, HeroAnimId("Spell_Simple_Shoot"), false, 1.3f);         // ...and flung
             else if (!e.onGround) SetClip(s, HeroAnimId("Jump_Loop"), true, 1.0f);
             else if (sp > 70) SetClip(s, HeroAnimId("Jog_Fwd_Loop"), true, std::clamp(sp / 95.0f, 0.7f, 1.8f));
-            else if (sp > 8) SetClip(s, HeroAnimId("Walk_Loop"), true, std::clamp(sp / 40.0f, 0.6f, 2.0f));
-            else SetClip(s, HeroAnimId("Idle_Loop"), true, 1.2f);
+            else if (sp > 8) SetClip(s, HeroAnimId("Walk_Loop"), true, std::clamp(sp / (liz ? 50.0f : 40.0f), 0.6f, 2.0f));
+            else SetClip(s, HeroAnimId(liz ? "Idle_Torch_Loop" : "Idle_Loop"), true, liz ? 0.8f : 1.2f);
             s.hurt = e.hurtT > 0;
         } else {
             if (!wolfRig.ok) continue;
@@ -155,11 +175,12 @@ void Renderer::UpdateCreatures(const Game& g) {
         if (seen.count(it->first)) { ++it; continue; }
         CreatureAnim s = it->second;
         it = canim.erase(it);
-        const bool gob = s.last.kind == 1;
-        if (s.last.flying || !(gob ? goblinH.ok : wolfRig.ok) || s.last.box.y > g.lvl.PixelH()) continue;
+        const bool gob = s.last.kind == 1 || s.last.kind == 3, spi = s.last.kind == 2;
+        if (s.last.flying || !(gob ? goblinH.ok : spi ? spiderRig.ok : wolfRig.ok) || s.last.box.y > g.lvl.PixelH()) continue;
         Corpse c; c.e = s.last; c.s = s;
         c.e.hurtT = 0; c.e.freezeT = 0; c.e.stunT = 0; c.e.ai = Enemy::Patrol; c.e.elite = false;
-        SetClip(c.s, gob ? HeroAnimId("Death01") : RigAnim(wolfRig, "Death"), false, gob ? 1.6f : 1.2f);
+        if (spi) SetClip(c.s, RigAnim(spiderRig, "Run"), true, 3.0f);   // legs thrash as it flips over (DrawSpiderRig curls them)
+        else SetClip(c.s, gob ? HeroAnimId("Death01") : RigAnim(wolfRig, "Death"), false, gob ? 1.6f : 1.2f);
         corpses.push_back(c);
     }
     for (auto& c : corpses) {
@@ -226,7 +247,10 @@ void Renderer::DrawHawkRig(const Game& g, const Enemy& e, CreatureAnim& s) {
 void Renderer::DrawCorpses(const Game& g) {
     for (auto& c : corpses) {
         float sink = std::max(0.0f, c.age - 1.6f) * 0.5f;            // lie still, then sink into the ground
-        if (c.e.kind == 1) DrawGoblinRig(g, c.e, c.s, sink); else DrawWolfRig(g, c.e, c.s, sink);
+        if (c.e.kind == 1) DrawGoblinRig(g, c.e, c.s, sink);
+        else if (c.e.kind == 3) DrawLizardRig(g, c.e, c.s, sink);
+        else if (c.e.kind == 2) { c.s.rate = std::max(0.0f, 3.0f - c.age * 3.0f); DrawSpiderRig(g, c.e, c.s, sink, c.age); }
+        else DrawWolfRig(g, c.e, c.s, sink);
     }
 }
 
@@ -344,10 +368,180 @@ void Renderer::DrawGoblinRig(const Game& g, const Enemy& e, CreatureAnim& s, flo
     }
 }
 
+void Renderer::DrawSpiderRig(const Game& g, const Enemy& e, CreatureAnim& s, float sink, float deadT) {
+    static const Color tintF[3] = { { 150, 140, 150, 255 }, { 130, 175, 220, 255 }, { 110, 70, 100, 255 } };
+    const int f = std::clamp(e.form, 0, 2);
+    const bool flash = e.hurtT > 0 || (e.ai == Enemy::Windup && std::fmod(g.time, 0.1f) < 0.05f);
+    Color tint = flash ? Color{ 255, 205, 205, 255 } : e.freezeT > 0 ? Color{ 170, 215, 255, 255 } : tintF[f];
+    const float sc = e.scale * spiderRig.fit;
+    Vector3 feet = W(e.box.x + e.box.w / 2, e.box.y + e.box.h);
+    float yaw = (e.facing > 0 ? -14.0f : 194.0f) + 90.0f;          // model faces +Z
+    Matrix local = MatrixTranslate(0, spiderRig.base, 0);
+    float lift = 0;
+    if (deadT >= 0) {                                               // dead: flips onto its back, legs curl up
+        float k = std::min(1.0f, deadT * 3.5f);
+        lift = 0.5f * std::sin(k * PI) * 0.6f;
+        local = MatrixMultiply(MatrixMultiply(local, MatrixTranslate(0, -0.25f, 0)), MatrixRotateZ(k * PI));
+        local = MatrixMultiply(local, MatrixTranslate(0, 0.25f + 0.08f * k, 0));
+    }
+    Matrix root = MatrixMultiply(MatrixMultiply(MatrixMultiply(local, MatrixScale(sc, sc, sc)), MatrixRotateY(yaw * DEG2RAD)),
+                                 MatrixTranslate(feet.x, feet.y - sink + lift * sc, feet.z));
+    RigPose(spiderRig, s);
+    // the source model is a scorpion-like bug: fold its tail away (squash the tail bones to nothing) and give it a
+    // fat spider abdomen and a second pair of legs on each side instead
+    Vector3 abd = { 0, 0.26f, -0.16f };
+    for (int i = 0; i < spiderRig.m.boneCount; ++i) {
+        const char* n = spiderRig.m.bones[i].name;
+        if (std::strncmp(n, "Tail.", 5) == 0 && std::strcmp(n, "Tail.000") != 0) { spiderRig.pose[i].scale = { 0.001f, 0.001f, 0.001f }; spiderRig.pose[i].translation = spiderRig.pose[i].translation; }
+        if (std::strcmp(n, "Tail.000") == 0) abd = spiderRig.pose[i].translation;
+    }
+    for (int i = 0; i < spiderRig.m.boneCount; ++i)
+        if (std::strncmp(spiderRig.m.bones[i].name, "Tail.", 5) == 0 && std::strcmp(spiderRig.m.bones[i].name, "Tail.000") != 0) spiderRig.pose[i].translation = abd;
+    UpdateModelAnimation(spiderRig.m, spiderRig.scratch, 0);
+    Part(spiderRig.m, root, tint);
+    {
+        const Color chit = flash ? tint : Color{ (unsigned char)(tint.r * 0.32f), (unsigned char)(tint.g * 0.3f), (unsigned char)(tint.b * 0.34f), 255 };
+        const Color mark = f == 2 ? Color{ 200, 30, 40, 255 } : f == 1 ? Color{ 90, 200, 255, 255 } : Color{ 170, 130, 70, 255 };
+        auto Ell = [&](Vector3 c, Vector3 r, Color col, float tilt) {
+            Part(sphere, MatrixMultiply(MatrixMultiply(MatrixScale(2 * r.x, 2 * r.y, 2 * r.z), MatrixRotateX(tilt)), MatrixMultiply(MatrixTranslate(c.x, c.y, c.z), root)), col);   // unit sphere has radius 0.5
+        };
+        const float breathe = 1.0f + 0.03f * std::sin(g.time * 3.0f + e.uid);
+        Vector3 ac = { abd.x, abd.y + 0.02f, abd.z - 0.17f };
+        Ell(ac, { 0.22f * breathe, 0.18f * breathe, 0.27f }, chit, 0);                    // abdomen
+        Ell({ ac.x, ac.y + 0.13f * breathe, ac.z - 0.02f }, { 0.06f, 0.055f, 0.15f }, mark, 0);   // marking on its back
+        Ell({ ac.x, ac.y - 0.03f, ac.z - 0.26f }, { 0.05f, 0.05f, 0.05f }, chit, 0);        // spinnerets
+        // two extra legs a side, stepping out of phase with the model's own legs
+        const bool run = s.cur == RigAnim(spiderRig, "Run");
+        const float ph = deadT >= 0 ? 0.0f : s.t * (run ? 12.6f : 1.5f);
+        const float amp = deadT >= 0 ? 0.0f : run ? 1.0f : 0.15f;
+        const float curl = deadT >= 0 ? std::min(1.0f, deadT * 3.0f) : 0.0f;
+        auto Limb = [&](Vector3 a, Vector3 b, float r) {
+            Vector3 wa = Vector3Transform(a, root), wb = Vector3Transform(b, root), d = Vector3Subtract(wb, wa);
+            float len = Vector3Length(d);
+            if (len < 1e-4f) return;
+            Matrix R = QuaternionToMatrix(QuaternionFromVector3ToVector3({ 0, 0, 1 }, Vector3Scale(d, 1.0f / len)));
+            Vector3 m = Vector3Lerp(wa, wb, 0.5f);
+            Part(sphere, MatrixMultiply(MatrixMultiply(MatrixScale(2 * r * sc, 2 * r * sc, len * 1.12f), R), MatrixTranslate(m.x, m.y, m.z)), chit);
+        };
+        for (int sd = -1; sd <= 1; sd += 2)
+            for (int k = 0; k < 2; ++k) {
+                float p = ph + (k ? PI : 0) + (sd > 0 ? PI * 0.5f : 0);
+                float hz = -0.02f - 0.07f * k, fz = (k ? -0.12f : 0.06f) + 0.09f * amp * std::sin(p);
+                float lift = 0.05f * amp * std::max(0.0f, std::cos(p));
+                Vector3 hip = { sd * 0.07f, 0.24f, hz };
+                Vector3 foot = { sd * (0.46f - 0.25f * curl), 0.0f + lift + 0.35f * curl, fz };
+                Vector3 knee = { sd * (0.3f - 0.18f * curl), 0.36f + 0.05f * curl, (hz + fz) * 0.5f };
+                Limb(hip, knee, 0.03f);
+                Limb(knee, foot, 0.022f);
+            }
+    }
+    if (!shadowPass && sink == 0 && deadT < 0) {
+        int hb = -1;
+        for (int i = 0; i < spiderRig.m.boneCount; ++i) if (std::strcmp(spiderRig.m.bones[i].name, "Head") == 0) hb = i;
+        Vector3 head = hb >= 0 ? Vector3Transform(Vector3Add(spiderRig.pose[hb].translation, { 0, 0.04f, 0.1f }), root) : Vector3Transform({ 0, 0.25f, 0.1f }, root);
+        const Color eye = f == 2 ? Color{ 255, 50, 80, 150 } : f == 1 ? Color{ 150, 220, 255, 140 } : Color{ 120, 255, 220, 120 };
+        glows.push_back({ head, 0.16f * e.scale, eye });            // a cluster of glinting eyes
+        Vector3 c = Vector3Transform({ 0, 0.25f, 0 }, root);
+        if (e.elite) glows.push_back({ c, 0.8f * e.scale, { 255, 200, 60, (unsigned char)(50 + 25 * std::sin(g.time * 5)) } });
+        if (f == 1) glows.push_back({ c, 0.6f * e.scale, { 120, 200, 255, 30 } });
+    }
+}
+
+void Renderer::DrawSpear(Vector3 base, Vector3 dir, float len, Color shaft) {
+    dir = Vector3Normalize(dir);
+    Quaternion q = QuaternionFromVector3ToVector3({ 0, 0, 1 }, dir);
+    Matrix R = QuaternionToMatrix(q);
+    Vector3 mid = Vector3Add(base, Vector3Scale(dir, len * 0.5f));
+    Part(cube, MatrixMultiply(MatrixMultiply(MatrixScale(0.035f, 0.035f, len), R), MatrixTranslate(mid.x, mid.y, mid.z)), shaft);
+    Vector3 tip = Vector3Add(base, Vector3Scale(dir, len + 0.09f));
+    Part(sphere, MatrixMultiply(MatrixMultiply(MatrixScale(0.05f, 0.03f, 0.2f), R), MatrixTranslate(tip.x, tip.y, tip.z)), { 150, 160, 175, 255 });
+    Vector3 bind = Vector3Add(base, Vector3Scale(dir, len - 0.04f));
+    Part(sphere, MatrixMultiply(MatrixMultiply(MatrixScale(0.05f, 0.05f, 0.07f), R), MatrixTranslate(bind.x, bind.y, bind.z)), { 90, 60, 40, 255 });
+}
+
+// Lizard man: the hero's base body (the goblin re-colour, scaled to hero size) tinted green-scaled, a modelled
+// reptile head over the base head, a swaying tail, a dorsal crest, and a spear.
+void Renderer::DrawLizardRig(const Game& g, const Enemy& e, CreatureAnim& s, float sink) {
+    static const Color skinF[3] = { { 205, 245, 200, 255 }, { 185, 225, 250, 255 }, { 255, 190, 165, 255 } };
+    const int f = std::clamp(e.form, 0, 2);
+    const bool flash = e.hurtT > 0 || (e.ai == Enemy::Windup && std::fmod(g.time, 0.12f) < 0.05f);
+    const Color skin = flash ? Color{ 255, 200, 200, 255 } : e.freezeT > 0 ? Color{ 170, 215, 255, 255 } : skinF[f];
+    const Color body = skin;                                          // multiplies the (already green) goblin body texture
+    const Color hide = flash ? skin : f == 0 ? Color{ 92, 140, 84, 255 } : f == 1 ? Color{ 76, 112, 128, 255 } : Color{ 140, 84, 64, 255 };
+    const Color scale = { (unsigned char)(hide.r * 0.62f), (unsigned char)(hide.g * 0.7f), (unsigned char)(hide.b * 0.62f), 255 };
+    const Color belly = { 214, 200, 150, 255 };
+    const float sc = 0.86f * e.scale;
+    Vector3 feet = W(e.box.x + e.box.w / 2, e.box.y + e.box.h);
+    float yaw = (e.facing > 0 ? -18.0f : 198.0f) + 90.0f;
+    Matrix root = MatrixMultiply(MatrixMultiply(MatrixScale(sc, sc, sc), MatrixRotateY(yaw * DEG2RAD)), MatrixTranslate(feet.x, feet.y - sink, feet.z));
+    HumanPose(goblinH, s, sink > 0 ? 0.0f : 0.16f);
+    if (!goblinH.m.empty()) Part(goblinH.m[0], root, body);           // body only: the goblin head is replaced below
+    const int head = HeroBone("Head"), pel = HeroBone("pelvis"), sp2 = HeroBone("spine_03"), hand = HeroBone("hand_r");
+    if (head >= 0) {
+        Matrix hm = MatrixMultiply(HMat(goblinH.world[head]), root);
+        auto P = [&](Vector3 c, Vector3 r, Color col, Vector3 rot = { 0, 0, 0 }) {
+            Part(sphere, MatrixMultiply(MatrixMultiply(MatrixMultiply(MatrixScale(2 * r.x, 2 * r.y, 2 * r.z), MatrixRotateXYZ(rot)), MatrixTranslate(c.x, c.y, c.z)), hm), col);
+        };
+        P({ 0, 0.1f, 0.0f }, { 0.12f, 0.12f, 0.14f }, hide);                       // skull
+        P({ 0, 0.07f, 0.15f }, { 0.08f, 0.065f, 0.15f }, hide, { -0.1f, 0, 0 });   // long snout
+        P({ 0, 0.025f, 0.12f }, { 0.07f, 0.035f, 0.14f }, belly, { 0.08f, 0, 0 }); // lower jaw
+        for (int sd = -1; sd <= 1; sd += 2) {
+            P({ sd * 0.075f, 0.14f, 0.07f }, { 0.035f, 0.03f, 0.035f }, { 250, 210, 60, 255 });   // eyes
+            P({ sd * 0.077f, 0.142f, 0.085f }, { 0.012f, 0.026f, 0.012f }, { 20, 15, 10, 255 }); // slit pupils
+        }
+        for (int i = 0; i < 4; ++i)                                                 // crest of spines over the skull
+            P({ 0, 0.2f - 0.02f * i, 0.05f - 0.07f * i }, { 0.015f, 0.07f - 0.008f * i, 0.04f }, scale, { -0.5f, 0, 0 });
+        if (!shadowPass && sink == 0) {
+            for (int sd = -1; sd <= 1; sd += 2) glows.push_back({ Vector3Transform({ sd * 0.08f, 0.14f, 0.09f }, hm), 0.06f * e.scale, { 255, 200, 60, 90 } });
+        }
+    }
+    if (sp2 >= 0) {                                                                  // dorsal crest down the back
+        Vector3 a = goblinH.world[sp2].translation, b = pel >= 0 ? goblinH.world[pel].translation : Vector3{ 0, 0.95f, 0 };
+        for (int i = 0; i < 5; ++i) {
+            Vector3 c = Vector3Lerp(a, b, i / 5.0f); c.z -= 0.13f; c.y += 0.02f;
+            Vector3 w = Vector3Transform(c, root);
+            Part(sphere, MatrixMultiply(MatrixMultiply(MatrixMultiply(MatrixScale(0.035f * sc, 0.16f * sc, 0.1f * sc), MatrixRotateX(-0.6f)), MatrixRotateY(yaw * DEG2RAD)),
+                                         MatrixTranslate(w.x, w.y, w.z)), scale);
+        }
+    }
+    if (pel >= 0) {                                                                  // thick tail, swaying, tapering to the ground
+        Vector3 p = goblinH.world[pel].translation; p.z -= 0.12f; p.y -= 0.05f;
+        const float sw = std::sin(g.time * 3.0f + e.uid) * (std::fabs(e.vel.x) > 10 ? 0.35f : 0.18f);
+        for (int i = 0; i < 9; ++i) {
+            float u = i / 8.0f;
+            Vector3 c = { p.x + sw * u * u * 0.6f, p.y - 0.75f * u + 0.25f * u * u, p.z - 0.85f * u };
+            float r = 0.13f * (1.0f - 0.8f * u);
+            Vector3 w = Vector3Transform(c, root);
+            float rs = r * sc;
+            Part(sphere, MatrixMultiply(MatrixScale(2 * rs, 2 * rs, 3.2f * rs), MatrixMultiply(MatrixRotateY(yaw * DEG2RAD), MatrixTranslate(w.x, w.y, w.z))), i % 2 ? scale : hide);
+        }
+    }
+    if (sink == 0 && hand >= 0 && !(e.ai == Enemy::Recover && s.cur == HeroAnimId("Spell_Simple_Shoot"))) {   // the spear (gone for a moment after a throw)
+        Vector3 hp = goblinH.world[hand].translation;
+        Vector3 dir;
+        if (e.ai == Enemy::Windup && e.bstate == 0) dir = { 0, 0.25f, 1 };          // raised to throw
+        else if (e.bstate == 1 || s.cur == HeroAnimId("Punch_Cross")) dir = { 0, -0.05f, 1 };   // couched for the thrust
+        else dir = { 0.0f, 1, 0.5f };                                               // held upright, leaning forward
+        Vector3 wd = Vector3Normalize(Vector3Subtract(Vector3Transform(Vector3Add(hp, dir), root), Vector3Transform(hp, root)));
+        Vector3 wb = Vector3Subtract(Vector3Transform(hp, root), Vector3Scale(wd, 0.55f * e.scale));
+        DrawSpear(wb, wd, 1.45f * e.scale, f == 2 ? Color{ 70, 40, 30, 255 } : Color{ 120, 90, 60, 255 });
+    }
+    if (!shadowPass && sink == 0) {
+        Vector3 c = Vector3Transform({ 0, 0, 0 }, root); c.y += 0.8f * e.scale;
+        if (e.elite) glows.push_back({ c, 0.9f * e.scale, { 255, 200, 60, (unsigned char)(50 + 25 * std::sin(g.time * 5)) } });
+        if (f == 2) glows.push_back({ c, 0.7f * e.scale, { 255, 80, 40, 35 } });
+    }
+}
+
 void Renderer::DrawRocks(const Game& g) {                         // thrown rocks: tumbling, lumpy, trailing a little dust
     for (size_t i = 0; i < g.rocks.size(); ++i) {
         const Rock& r = g.rocks[i];
         Vector3 p = W(r.pos.x, r.pos.y, 0.15f);
+        if (r.type == 1) {                                          // a thrown spear flies point first
+            Vector3 d = Vector3Normalize({ r.vel.x, -r.vel.y, 0 });
+            DrawSpear(Vector3Subtract(p, Vector3Scale(d, 0.8f)), d, 1.35f, { 120, 90, 60, 255 });
+            continue;
+        }
         float a = (3.0f - r.life) * r.spin;
         Matrix rot = MatrixRotateXYZ({ a, a * 0.7f, a * 0.3f });
         Part(sphere, MatrixMultiply(MatrixMultiply(MatrixScale(0.26f, 0.2f, 0.22f), rot), MatrixTranslate(p.x, p.y, p.z)), { 126, 120, 110, 255 });

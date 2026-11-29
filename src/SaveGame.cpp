@@ -201,6 +201,23 @@ bool Game::TestSaveLoad() {                                       // self-test: 
     return ok;
 }
 
+bool Game::TestLava() {                                           // self-test: stepping into a cave lava flow burns and throws the hero back out
+    StartRun();
+    for (int d = 4; d <= 6 && lvl.lava.empty(); ++d) for (uint32_t k = 0; k < 40 && lvl.lava.empty(); ++k) { runSeed = 1000 + k; EnterDepth(d); }
+    if (lvl.lava.empty()) return false;
+    const auto lv = lvl.lava[0];
+    const float T = (float)world::TILE;
+    enemies.clear();
+    pl.box.x = (lv.x0 + 0.5f) * T; pl.box.y = (lv.row + 1) * T - pl.box.h - 1; pl.vel = {}; pl.invuln = 0;
+    const float hp0 = pl.hp;
+    Input none{}; forcedInput = &none;
+    for (int i = 0; i < 3; ++i) UpdatePlayer(1.0f / 60);
+    forcedInput = nullptr;
+    const float cx = pl.box.x + pl.box.w / 2;
+    const bool out = cx < lv.x0 * T || cx > (lv.x1 + 1) * T;
+    return pl.hp < hp0 - pl.st.MaxHp() * 0.2f && out && pl.burnT > 0;
+}
+
 bool Game::TestBranchDrop() {                                      // self-test: Down on a branch -> hang below it -> Down again -> fall through
     StartRun();
     const float T = (float)world::TILE;
@@ -232,7 +249,7 @@ void Game::PlaceRemains() {
     rpg::Rng r(runSeed * 31u + (uint32_t)depth * 977u);
     for (int x = 14; x < lvl.w - 14; ++x) {
         bool ok = true;
-        for (int k = -2; k <= 2 && ok; ++k) ok = lvl.surf[x + k] >= 0 && std::abs(lvl.surf[x + k] - lvl.surf[x]) <= 1;   // flat-ish, no pit edge
+        for (int k = -2; k <= 2 && ok; ++k) ok = lvl.surf[x + k] >= 0 && std::abs(lvl.surf[x + k] - lvl.surf[x]) <= 1 && !lvl.IsLava(x + k);   // flat-ish, no pit edge, no lava
         for (const auto& c : lvl.climbs) if (std::abs(c.cx - x) < 6) ok = false;
         if (!ok || std::fabs(x * T - campfire.x) < 10 * T || std::fabs(x * T - lvl.exit.x) < 8 * T) continue;
         bool platAbove = false;                                    // keep the spot open above (the player has to get there)
@@ -284,20 +301,36 @@ void Game::LoadSettings() {
         float v = std::strtof(line.c_str() + eq + 1, nullptr);
         for (int i = 0; i < 4; ++i) if (k == keys[i]) vol[i] = std::clamp(v, 0.0f, 1.0f);
         if (k == "muted") muted = v > 0.5f;
+        if (k == "quality") gfxQuality = std::clamp((int)v, 0, 2);
     }
 }
 
 void Game::SaveSettings() {
     std::ofstream f(std::string(GetApplicationDirectory()) + "settings.cfg", std::ios::trunc);
-    f << "master=" << vol[0] << "\nmusic=" << vol[1] << "\neffects=" << vol[2] << "\nambience=" << vol[3] << "\nmuted=" << (muted ? 1 : 0) << "\n";
+    f << "master=" << vol[0] << "\nmusic=" << vol[1] << "\neffects=" << vol[2] << "\nambience=" << vol[3] << "\nmuted=" << (muted ? 1 : 0) << "\nquality=" << gfxQuality << "\n";
 }
 
 namespace { Rectangle VolBar(int i, float y) { return { VW / 2.0f - 10, y + 16.0f + i * 15, 120, 9 }; } }
 
 void Game::UpdateVolumeMenu() {
     bool changed = false;
-    if (IsKeyPressed(KEY_UP) || IsKeyPressed(KEY_W)) { volSel = (volSel + 3) % 4; SfxUi("ui_move", 0.6f); }
-    if (IsKeyPressed(KEY_DOWN) || IsKeyPressed(KEY_S)) { volSel = (volSel + 1) % 4; SfxUi("ui_move", 0.6f); }
+    if (IsKeyPressed(KEY_UP) || IsKeyPressed(KEY_W)) { volSel = (volSel + 4) % 5; SfxUi("ui_move", 0.6f); }
+    if (IsKeyPressed(KEY_DOWN) || IsKeyPressed(KEY_S)) { volSel = (volSel + 1) % 5; SfxUi("ui_move", 0.6f); }
+    if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {                // clicking the graphics row selects it
+        Vector2 m = VMouse(); Rectangle rr = VolBar(4, state == State::Title ? 170.0f : 204.0f);
+        if (CheckCollisionPointRec(m, { rr.x, rr.y - 3, rr.width, rr.height + 6 })) volSel = 4;
+    }
+    if (volSel == 4) {                                            // graphics quality row
+        int d = (IsKeyPressed(KEY_LEFT) || IsKeyPressed(KEY_A)) ? -1 : (IsKeyPressed(KEY_RIGHT) || IsKeyPressed(KEY_D)) ? 1 : 0;
+        if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
+            Vector2 m = VMouse(); const float y = state == State::Title ? 170.0f : 204.0f;
+            Rectangle rr = VolBar(4, y);
+            if (CheckCollisionPointRec(m, { rr.x, rr.y - 3, rr.width, rr.height + 6 })) gfxQuality = std::clamp((int)((m.x - rr.x) / (rr.width / 3)), 0, 2), d = 0, SaveSettings();
+        }
+        if (d) { gfxQuality = std::clamp(gfxQuality + d, 0, 2); SfxUi("ui_move", 0.7f); SaveSettings(); }
+        if (IsKeyPressed(KEY_M)) { muted = !muted; SaveSettings(); }
+        return;
+    }
     if (IsKeyPressed(KEY_LEFT) || IsKeyPressed(KEY_A) || IsKeyPressed(KEY_MINUS) || IsKeyPressed(KEY_KP_SUBTRACT)) { vol[volSel] = std::max(0.0f, std::round(vol[volSel] * 10 - 1) / 10); changed = true; }
     if (IsKeyPressed(KEY_RIGHT) || IsKeyPressed(KEY_D) || IsKeyPressed(KEY_EQUAL) || IsKeyPressed(KEY_KP_ADD)) { vol[volSel] = std::min(1.0f, std::round(vol[volSel] * 10 + 1) / 10); changed = true; }
     if (IsKeyPressed(KEY_M)) { muted = !muted; changed = true; }
@@ -328,6 +361,20 @@ void Game::DrawVolumeMenu(float y) {
         if (sel) DrawRectangleLinesEx({ r.x - 2, r.y - 2, r.width + 4, r.height + 4 }, 1, { 255, 230, 160, 255 });
         DrawText(TextFormat("%d%%", (int)std::lround(vol[i] * 100)), (int)(r.x + r.width + 8), (int)r.y - 1, 10, { 200, 200, 210, 255 });
     }
-    const char* hint = "UP/DOWN choose    LEFT/RIGHT or drag adjust    M mute";
-    DrawText(hint, VW / 2 - MeasureText(hint, 10) / 2, (int)y + 80, 10, { 140, 140, 150, 255 });
+    {                                                             // graphics quality row: Low / High / Ultra
+        Rectangle r = VolBar(4, y);
+        const bool sel = volSel == 4;
+        DrawText("Graphics", (int)r.x - 12 - MeasureText("Graphics", 10), (int)r.y - 1, 10, sel ? Color{ 255, 230, 160, 255 } : Color{ 170, 170, 180, 255 });
+        const char* q[3] = { "Low", "High", "Ultra" };
+        for (int i = 0; i < 3; ++i) {
+            Rectangle c = { r.x + i * r.width / 3 + 1, r.y - 2, r.width / 3 - 2, r.height + 4 };
+            DrawRectangleRec(c, i == gfxQuality ? (sel ? Color{ 150, 200, 255, 255 } : Color{ 100, 140, 200, 255 }) : Color{ 40, 40, 50, 220 });
+            DrawText(q[i], (int)(c.x + c.width / 2 - MeasureText(q[i], 10) / 2.0f), (int)c.y + 1, 10, i == gfxQuality ? Color{ 20, 24, 34, 255 } : Color{ 170, 170, 180, 255 });
+        }
+        if (sel) DrawRectangleLinesEx({ r.x - 2, r.y - 4, r.width + 4, r.height + 8 }, 1, { 255, 230, 160, 255 });
+        const char* qd[3] = { "fastest", "sharp", "sharpest" };
+        DrawText(qd[gfxQuality], (int)(r.x + r.width + 8), (int)r.y - 1, 10, { 200, 200, 210, 255 });
+    }
+    const char* hint = "UP/DOWN choose    LEFT/RIGHT or drag adjust    M mute    F5 graphics";
+    DrawText(hint, VW / 2 - MeasureText(hint, 10) / 2, (int)y + 96, 10, { 140, 140, 150, 255 });
 }

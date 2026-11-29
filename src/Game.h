@@ -39,6 +39,7 @@ struct Player {
     float stepDist = 0;                                    // distance since the last footstep sound
     bool hangUnder = false;                                // hanging below a branch (Down on a branch) rather than at a ledge's side
     float peakY = 0, rollBuf = 0, novaT = 0;
+    float burnT = 0, burnTick = 0;                         // set alight by lava
     float exhaustT = 0;                                    // out of stamina: slow, no attacks / rolls / sprint / grabs
     bool sprinting = false, hanging = false;               // sprint (hold Shift), hanging from a ledge
     int hangCol = 0; float hangTop = 0, hangCd = 0, pullT = 0;              // novaT: Frost Nova wind-up before it goes off
@@ -60,14 +61,14 @@ struct Enemy {
     float slowT = 0, freezeT = 0, rootT = 0, burnT = 0, burnDps = 0, burnTick = 0;   // spell status effects
     float stunT = 0, bleedT = 0, bleedDps = 0;              // rank 5: lightning stun, thorned roots bleed
     bool flying = false;                                      // the nest guardian bird
-    int kind = 0;                                             // 0 wolf, 1 goblin rock-thrower
+    int kind = 0;                                             // 0 wolf, 1 goblin rock-thrower, 2 cave spider, 3 lizard man
     float throwCd = 0, voiceT = 0;                            // voiceT: time until this enemy may growl / grunt again                                        // goblin: time until the next throw
     int home = -1, bstate = 0;                                // home = climbing tree index; bstate 0 circle, 1 wind-up, 2 dive, 3 return
     float orbitA = 0, bt = 0, bcd = 0;
 };
 
 struct Arrow    { world::Vec pos, vel; float life = 2.0f, dmg = 0, charge = 0; bool crit = false; bool alive = true, stuck = false; };
-struct Rock     { world::Vec pos, vel; float life = 3.0f, dmg = 0, spin = 0; bool alive = true; };   // goblin's thrown rock
+struct Rock     { world::Vec pos, vel; float life = 3.0f, dmg = 0, spin = 0; bool alive = true; int type = 0; };   // goblin's thrown rock (type 1: lizard man's spear)
 struct Bolt     { world::Vec pos, vel; float life = 1.6f, dmg = 0; bool alive = true; int rank = 1; bool shard = false; };   // firebolt (shard: rank 3+ split ember)
 struct Scroll   { world::Vec pos, vel; int spell = 0; bool upgrade = false; float age = 0; bool alive = true; };
 struct SpellFx  { int id = 0, kind = 0; world::Vec a, b; float t = 0, life = 0.3f; std::vector<world::Vec> pts; int rank = 1; bool done = false; };
@@ -94,7 +95,8 @@ public:
     bool muted = false;
     int volSel = 0;                                          // selected volume row in the pause menu
     float MasterVol() const { return muted ? 0.0f : vol[0]; }
-    bool combatMusic = false, titleOpts = false;                                // enemies engaging the hero (music fades in the battle track)
+    bool combatMusic = false, titleOpts = false;
+    int gfxQuality = 1;                                      // 0 Low, 1 High, 2 Ultra (F5 cycles; also in the pause menu)                                // enemies engaging the hero (music fades in the battle track)
     void LoadSettings();
     void SaveSettings();
     void UpdateVolumeMenu();
@@ -118,7 +120,7 @@ public:
         int fr = (int)((pl.box.y + pl.box.h + 1) / 32), cx = (int)((pl.box.x + pl.box.w / 2) / 32);
         pl.hanging = true; pl.hangUnder = true; pl.hangCol = cx; pl.hangTop = fr * 32.0f; pl.box.y = pl.hangTop - 4; pl.vel = {};
     }
-    void DebugGoblins(int n) { for (int i = 0; i < n; ++i) SpawnGoblin(pl.box.x + 200 + 70 * i, threat); for (auto& e : enemies) if (e.kind == 1) e.throwCd = 0.3f + 0.5f * (e.uid % 3); }
+    void DebugGoblins(int n) { for (int i = 0; i < n; ++i) SpawnGoblin(pl.box.x + 140 + 70 * i, threat); for (auto& e : enemies) if (e.kind == 1 || e.kind == 3) e.throwCd = 0.3f + 0.5f * (e.uid % 3); }
     void DebugAtRemains(int search) { if (!remainsOk) return; pl.box.x = remains.x - 60 * remainsFacing - pl.box.w / 2; pl.box.y = remains.y - pl.box.h - 1; pl.vel = {}; pl.facing = remainsFacing > 0 ? 1 : -1; cam = { pl.box.x, pl.box.y }; enemies.erase(std::remove_if(enemies.begin(), enemies.end(), [](const Enemy& e) { return !e.flying; }), enemies.end()); if (search) SearchRemains(); }
     void DebugPause(int title) { if (title) { state = State::Title; titleOpts = true; } else state = State::Paused; }
     void DebugSwapKeys() { std::swap(pl.slot[0], pl.slot[2]); }
@@ -128,6 +130,23 @@ public:
             int a = lvl.surf[x], b = lvl.surf[x + 1];
             if (a >= 0 && b >= 0 && b - a >= 2 && k-- == 0) { pl.box.x = (x - 1) * 32.0f + 7; pl.box.y = a * 32.0f - pl.box.h - 1; pl.vel = { 0, 0 }; return; }
         }
+    }
+    void DebugJumpRegion();
+    void DebugCalm() { enemies.clear(); waveDone.assign(waveDone.size(), true); }   // test: no waves
+    void DebugWolves(int n) { for (int i = 0; i < n; ++i) SpawnWolf(pl.box.x + 150 + 60 * i, threat); }   // test: wolves (spiders in the caves) ahead
+    void DebugAtSpan(bool bridge, int k) {                      // test: stand just before the k-th lava flow / bridge
+        const auto& v = bridge ? lvl.bridges : lvl.lava;
+        if (v.empty()) return;
+        const auto& sp = v[std::clamp(k, 0, (int)v.size() - 1)];
+        pl.box.x = (sp.x0 - 3) * 32.0f + 7; pl.box.y = sp.row * 32.0f - pl.box.h - 1; pl.vel = { 0, 0 }; cam = { pl.box.x, pl.box.y };
+        for (int x = sp.x0 - 3; x > 0 && lvl.surf[x] < 0; --x) pl.box.x -= 32;
+        if (lvl.surf[sp.x0 - 3] >= 0) pl.box.y = lvl.surf[sp.x0 - 3] * 32.0f - pl.box.h - 1;
+    }
+    void DebugPit(int k) {                                      // test: stand at the lip of the k-th pit
+        for (int x = 4; x + 2 < lvl.w; ++x)
+            if (lvl.surf[x] >= 0 && lvl.surf[x + 1] < 0 && k-- == 0) {
+                pl.box.x = (x - 1) * 32.0f + 7; pl.box.y = lvl.surf[x] * 32.0f - pl.box.h - 1; pl.vel = { 0, 0 }; cam = { pl.box.x, pl.box.y }; return;
+            }
     }
     bool DebugHang() {                                          // test: hang from the left end of the first platform
         for (int x = 2; x < lvl.w; ++x) for (int y = 2; y < lvl.h; ++y)
@@ -144,9 +163,11 @@ public:
         bolts.push_back(b);
     }
     void DebugCast(int sp) { pl.spellCd[sp] = 0; pl.mana = pl.st.MaxMana(); CastSpell(sp); }
-    bool allSpells = false, debugHoldBow = false;
+    bool allSpells = false, debugHoldBow = false, debugWalk = false;
+    bool debugBoosted = false;                             // F9 debug: the +40 attribute points were given this run
     bool TestLedgeGrab();
     bool TestSaveLoad();
+    bool TestLava();
     bool TestBranchDrop();                                 // self-test: fall past a ledge while holding toward it -> hang -> jump pulls up
     uint32_t fixedSeed = 0;   // debugHoldBow: tests hold the bow button    // --spells: start with every spell learned (testing)
     int statCasts[NSPELL] = {};

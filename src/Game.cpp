@@ -25,6 +25,21 @@ const FormDef GOBLIN[3] = {
     { "Goblin Brute",   38, 15, 60, 1.15f, 24, {  78, 112,  58, 255 }, { 255, 160,  60, 255 } },
     { "Goblin Warlord", 60, 22, 65, 1.28f, 42, { 130,  72,  58, 255 }, { 255,  60,  60, 255 } },
 };
+// Crystal Caves (depths 4-6) replace them: cave spiders (fast biters) and lizard men (spear throwers / stabbers)
+const FormDef SPIDER[3] = {
+    { "Cave Spider",     26, 8,  165, 1.00f, 13, {  70,  74,  92, 255 }, { 120, 255, 220, 255 } },
+    { "Crystal Spider",  44, 13, 185, 1.20f, 24, {  90, 120, 160, 255 }, { 150, 220, 255, 255 } },
+    { "Widow Queen",     72, 21, 205, 1.38f, 42, {  40,  24,  40, 255 }, { 255,  50,  80, 255 } },
+};
+const FormDef LIZARD[3] = {
+    { "Lizard Man",      36, 12, 70, 1.00f, 18, {  70, 120,  80, 255 }, { 255, 210,  60, 255 } },
+    { "Lizard Warrior",  58, 18, 76, 1.10f, 30, {  60,  96, 110, 255 }, { 255, 150,  40, 255 } },
+    { "Lizard Chieftain",90, 26, 82, 1.20f, 50, { 120,  60,  50, 255 }, { 255,  60,  40, 255 } },
+};
+const FormDef& Form(const Enemy& e) {
+    const FormDef* t = e.kind == 1 ? GOBLIN : e.kind == 2 ? SPIDER : e.kind == 3 ? LIZARD : WOLF;
+    return t[std::clamp(e.form, 0, 2)];
+}
 constexpr float ROCK_G = 760.0f;
 
 bool Overlap(const Box& a, const Box& b) {
@@ -35,10 +50,8 @@ float Approach(float v, float target, float step) {
 }
 Vec Center(const Box& b) { return { b.x + b.w / 2, b.y + b.h / 2 }; }
 const char* BiomeName(int d) {
-    if (d <= 3) return "Whispering Forest";
-    if (d <= 6) return "Rootways";
-    if (d <= 9) return "Crystal Caves";
-    return "Abyssal Caverns";
+    static const char* N[3] = { "Whispering Forest", "Crystal Caves", "Ruins Deep" };
+    return N[world::Region(d)];
 }
 
 bool KLeft()    { return IsKeyDown(KEY_A) || IsKeyDown(KEY_LEFT); }
@@ -108,6 +121,7 @@ void Game::Init() {
 }
 
 void Game::StartRun() {
+    debugBoosted = false;
     runSeed = (uint32_t)rng.Int(1, 1 << 30);
     pl.hp = pl.st.MaxHp();
     pl.stamina = pl.st.MaxStamina(); pl.exhaustT = 0; pl.hanging = false;
@@ -172,6 +186,19 @@ bool Game::DebugWarpToClimb(int stage) {
     return false;
 }
 
+void Game::DebugJumpRegion() {                                 // F9: title -> new run at depth 4; in play -> first depth of the next region
+    const int target = state == State::Title ? 4 : ((depth - 1) / 3 + 1) * 3 + 1;
+    if (state == State::Title) StartRun();
+    for (int i = 0; i < NSPELL; ++i) pl.spellRank[i] = SPELL_MAX_RANK;            // every spell at rank 5
+    if (!debugBoosted) {                                                           // 40 attribute points, 8 in each of the five
+        debugBoosted = true;
+        pl.st.str += 8; pl.st.dex += 8; pl.st.intl += 8; pl.st.vit += 8; pl.st.agi += 8;
+    }
+    pl.hp = pl.st.MaxHp(); pl.mana = pl.st.MaxMana(); pl.stamina = pl.st.MaxStamina();
+    EnterDepth(target);
+    Notice(TextFormat("DEBUG: jumped to depth %d", target), { 200, 200, 255, 255 });
+}
+
 void Game::EnterDepth(int d) {
     depth = d;
     lvl = world::Generate(runSeed + (uint32_t)d * 101u, d);
@@ -196,12 +223,18 @@ void Game::EnterDepth(int d) {
 
 void Game::Update(float dt) {
     time += dt;
+    if (IsKeyPressed(KEY_F5)) {                                   // cycle graphics quality
+        gfxQuality = (gfxQuality + 1) % 3; SaveSettings();
+        const char* q[3] = { "Low", "High", "Ultra" };
+        if (state == State::Playing) Notice(TextFormat("Graphics: %s", q[gfxQuality]), { 200, 220, 255, 255 });
+    }
     switch (state) {
     case State::Title:
         cam.x += 40 * dt;
         if (cam.x > lvl.PixelW() - VW) cam.x = VW / 2.0f;
         if (IsKeyPressed(KEY_O)) { titleOpts = !titleOpts; SfxUi(titleOpts ? "ui_open" : "ui_back", 0.6f); }
         if (titleOpts) { UpdateVolumeMenu(); if (IsKeyPressed(KEY_ESCAPE) || IsKeyPressed(KEY_ENTER)) { titleOpts = false; SfxUi("ui_back", 0.6f); } return; }
+        if (IsKeyPressed(KEY_F9)) { DebugJumpRegion(); return; }     // debug: start a run in the Crystal Caves
         if (IsKeyPressed(KEY_ENTER) && !IsKeyDown(KEY_LEFT_ALT) && !IsKeyDown(KEY_RIGHT_ALT)) StartRun();
         else if (IsKeyPressed(KEY_L)) OpenSlots(false);
         else if (IsKeyPressed(KEY_ESCAPE)) wantQuit = true;
@@ -258,7 +291,9 @@ void Game::Update(float dt) {
         if (IsKeyPressed(KEY_ENTER) && !IsKeyDown(KEY_LEFT_ALT) && !IsKeyDown(KEY_RIGHT_ALT)) StartRun();
         else if (IsKeyPressed(KEY_L)) OpenSlots(false);
         return;
-    case State::Playing: break;
+    case State::Playing:
+        if (IsKeyPressed(KEY_F9)) { DebugJumpRegion(); return; }
+        break;
     }
 
     if (IsKeyPressed(KEY_ESCAPE) || IsKeyPressed(KEY_P)) { state = State::Paused; SfxUi("ui_open", 0.5f); return; }
@@ -359,6 +394,7 @@ void Game::UpdatePlayer(float dt) {
     }
     if (Enemy* t = FindTarget(560)) curTarget = t->uid; else curTarget = -1;
     if (debugHoldBow) { in.bow = !p.drawing; in.bowHeld = true; }
+    if (debugWalk) in.right = true;
     int dir = (in.right ? 1 : 0) - (in.left ? 1 : 0);
     p.exhaustT = std::max(0.0f, p.exhaustT - dt);
     p.hangCd = std::max(0.0f, p.hangCd - dt);
@@ -549,7 +585,40 @@ noSwing:
     if (p.onGround) {
         int c0 = (int)(p.box.x / TILE), c1 = (int)((p.box.x + p.box.w) / TILE);
         int row = (int)((p.box.y + p.box.h + 1) / TILE);
-        if (lvl.At(c0, row) != world::Empty && lvl.At(c1, row) != world::Empty) p.lastSafe = { p.box.x, p.box.y };
+        if (lvl.At(c0, row) != world::Empty && lvl.At(c1, row) != world::Empty && !lvl.IsLava(c0) && !lvl.IsLava(c1)) p.lastSafe = { p.box.x, p.box.y };
+    }
+
+    // Lava: a quarter of max HP, set alight, and flung back onto the nearer bank
+    for (const auto& lv : lvl.lava) {
+        const float lx0 = lv.x0 * (float)TILE, lx1 = (lv.x1 + 1) * (float)TILE, cx = Center(p.box).x;
+        if (cx < lx0 + 2 || cx > lx1 - 2 || p.box.y + p.box.h < lv.row * (float)TILE + 12) continue;
+        p.invuln = 0;
+        const bool left = cx - lx0 < lx1 - cx;
+        DamagePlayer(st.MaxHp() * 0.25f, left ? -1.0f : 1.0f);
+        p.burnT = 2.0f; p.burnTick = 0.5f;
+        p.box.x = left ? lx0 - p.box.w - 4 : lx1 + 4;
+        p.box.y = lv.row * (float)TILE - p.box.h - 1;
+        p.vel = { (left ? -1.0f : 1.0f) * 160.0f, -380.0f }; p.peakY = p.box.y;
+        p.hanging = false; p.rollT = 0;
+        p.invuln = 1.0f;
+        Text({ cx, p.box.y - 20 }, "BURNED!", { 255, 150, 40, 255 });
+        Sfx("explode", { cx, lv.row * (float)TILE }, 0.6f, 1.4f);
+        Burst({ cx, lv.row * (float)TILE }, { 255, 140, 40, 255 }, 16, 220);
+        Event(EV_BREAK, { cx, lv.row * (float)TILE }, 0, { 255, 120, 30, 255 });
+        break;
+    }
+    if (p.burnT > 0) {                                       // after-burn: three small ticks, embers off the hero
+        p.burnT -= dt; p.burnTick -= dt;
+        if (rng.Chance(dt * 18)) {
+            Particle q; q.pos = { p.box.x + rng.Float(0, p.box.w), p.box.y + rng.Float(0, p.box.h * 0.7f) };
+            q.vel = { rng.Float(-20, 20), rng.Float(-160, -90) }; q.maxLife = q.life = rng.Float(0.2f, 0.4f); q.size = 1.6f;
+            q.col = rng.Chance(0.5f) ? Color{ 255, 150, 40, 255 } : Color{ 255, 220, 90, 255 }; parts.push_back(q);
+        }
+        if (p.burnTick <= 0 && p.burnT > 0) {
+            p.burnTick = 0.6f;
+            float d = st.MaxHp() * 0.02f; p.hp -= d;
+            Text(Center(p.box), "-" + std::to_string((int)std::ceil(d)), { 255, 150, 60, 255 });
+        }
     }
 
     // Fell into a pit: lose 25% max HP, respawn at last safe ground
@@ -595,6 +664,7 @@ Game::Input Game::BotInput(float dt) {
     } else {
         in.right = true;
         bool pitAhead = lvl.At(col + 2, row) == world::Empty && lvl.At(col + 1, row) == world::Empty;
+        pitAhead = pitAhead || lvl.IsLava(col + 1) || lvl.IsLava(col + 2);      // jump lava flows like gaps
         bool wallAhead = lvl.IsSolid(col + 1, row - 1);
         in.jumpP = in.jumpH = pl.onGround && (pitAhead || wallAhead);
         if (!pl.onGround && pl.vel.y < 0) in.jumpH = true;
@@ -655,17 +725,20 @@ void Game::SpawnWolf(float x, float th) {
     if (enemies.size() >= 60) return;
     int col = (int)(x / TILE), found = col;
     if (col < 1 || col >= lvl.w - 1) return;
+    while (col < lvl.w - 2 && lvl.IsLava(col)) ++col;
     float gy = lvl.GroundYNear(col, &found);
     if (gy < 0) return;
     Enemy e;
+    e.kind = world::Region(depth) == 1 ? 2 : 0;               // caves: spiders instead of wolves
     e.form = 0;
     if (th >= 8 && rng.Chance(rpg::EvolvedChance(th) * 0.4f)) e.form = 2;
     else if (rng.Chance(rpg::EvolvedChance(th))) e.form = 1;
     e.elite = rng.Chance(rpg::EliteChance(th));
-    const FormDef& d = WOLF[e.form];
+    const FormDef& d = Form(e);
     float m = rpg::EnemyMult(th);
     e.scale = d.scale * (e.elite ? 1.1f : 1.0f);
-    e.box = { found * (float)TILE + 16 - 15 * e.scale, gy - 20 * e.scale, 30 * e.scale, 20 * e.scale };
+    if (e.kind == 2) e.box = { found * (float)TILE + 16 - 16 * e.scale, gy - 16 * e.scale, 32 * e.scale, 16 * e.scale };   // low and wide
+    else e.box = { found * (float)TILE + 16 - 15 * e.scale, gy - 20 * e.scale, 30 * e.scale, 20 * e.scale };
     e.maxHp = e.hp = d.hp * m * (e.elite ? 1.8f : 1.0f);
     e.dmg = d.dmg * m;
     e.speed = d.speed * (e.elite ? 1.15f : 1.0f);
@@ -682,18 +755,20 @@ void Game::SpawnGoblin(float x, float th) {
     if (enemies.size() >= 60) return;
     int col = (int)(x / TILE), found = col;
     if (col < 1 || col >= lvl.w - 1) return;
+    while (col < lvl.w - 2 && lvl.IsLava(col)) ++col;
     float gy = lvl.GroundYNear(col, &found);
     if (gy < 0) return;
     Enemy e;
-    e.kind = 1;
+    e.kind = world::Region(depth) == 1 ? 3 : 1;               // caves: lizard men instead of goblins
     e.form = 0;
     if (th >= 8 && rng.Chance(rpg::EvolvedChance(th) * 0.4f)) e.form = 2;
     else if (rng.Chance(rpg::EvolvedChance(th))) e.form = 1;
     e.elite = rng.Chance(rpg::EliteChance(th));
-    const FormDef& d = GOBLIN[e.form];
+    const FormDef& d = Form(e);
     float m = rpg::EnemyMult(th);
     e.scale = d.scale * (e.elite ? 1.1f : 1.0f);
-    e.box = { found * (float)TILE + 16 - 11 * e.scale, gy - 34 * e.scale, 22 * e.scale, 34 * e.scale };
+    if (e.kind == 3) e.box = { found * (float)TILE + 16 - 12 * e.scale, gy - 48 * e.scale, 24 * e.scale, 48 * e.scale };   // hero-sized
+    else e.box = { found * (float)TILE + 16 - 11 * e.scale, gy - 34 * e.scale, 22 * e.scale, 34 * e.scale };
     e.maxHp = e.hp = d.hp * m * (e.elite ? 1.8f : 1.0f);
     e.dmg = d.dmg * m;
     e.speed = d.speed;
@@ -721,7 +796,24 @@ void Game::UpdateGoblin(Enemy& e, float dt) {
     else if (e.hurtT > 0.06f) e.vel.x *= std::max(0.0f, 1.0f - 6 * dt);           // knocked back
     else if (e.ai == Enemy::Windup) {
         e.vel.x = 0; e.facing = toward;
-        if (e.aiT <= 0) {                                         // release: a ballistic lob at where the hero will be
+        if (e.aiT <= 0 && e.kind == 3 && e.bstate == 1) {          // lizard man: spear thrust at close range
+            Box tip{ e.facing > 0 ? e.box.x + e.box.w - 4 : e.box.x - 46 * e.scale + 4, e.box.y + e.box.h * 0.25f, 46 * e.scale, e.box.h * 0.4f };
+            if (Overlap(tip, pl.box) && pl.rollT <= 0) DamagePlayer(e.dmg * 1.15f, (float)e.facing);
+            Sfx("swing", ec, 0.6f, 0.8f);
+            e.ai = Enemy::Recover; e.aiT = 0.45f; e.bstate = 0;
+            e.throwCd = std::max(e.throwCd, 0.8f);
+        } else if (e.aiT <= 0 && e.kind == 3) {                    // lizard man: a flat, fast spear throw
+            Vec hand = { ec.x + e.facing * 10.0f * e.scale, e.box.y + e.box.h * 0.2f };
+            const float G = ROCK_G * 0.3f;
+            float T = std::clamp(adx / 430.0f, 0.25f, 0.85f);
+            Vec tgt = { pc.x + pl.vel.x * T * 0.4f + rng.Float(-10, 10), pc.y - 4 };
+            Rock r; r.pos = hand; r.dmg = e.dmg; r.type = 1;
+            r.vel = { (tgt.x - hand.x) / T, (tgt.y - hand.y) / T - 0.5f * G * T };
+            rocks.push_back(r);
+            Sfx("throw", hand, 0.75f, 0.8f);
+            e.ai = Enemy::Recover; e.aiT = 0.5f;
+            e.throwCd = rng.Float(2.0f, 2.8f) - 0.3f * e.form;
+        } else if (e.aiT <= 0) {                                  // release: a ballistic lob at where the hero will be
             Vec hand = { ec.x + e.facing * 8.0f * e.scale, e.box.y + 2 };
             float T = std::clamp(adx / 230.0f, 0.5f, 1.25f);
             Vec tgt = { pc.x + pl.vel.x * T * 0.5f + rng.Float(-14, 14), pc.y };
@@ -738,7 +830,16 @@ void Game::UpdateGoblin(Enemy& e, float dt) {
         if (e.aiT <= 0) e.ai = Enemy::Chase;
     } else {
         int want = 0; float spd = e.speed;
-        if (sees) {
+        if (sees && e.kind == 3) {                                // lizard man: holds its ground, stabs up close, throws at range
+            e.facing = toward;
+            const bool level = std::fabs(pc.y - ec.y) < 50;
+            if (adx < 62 && level && e.onGround) { e.ai = Enemy::Windup; e.bstate = 1; e.aiT = 0.42f - 0.05f * e.form; e.vel.x = 0; }
+            else if (e.throwCd <= 0 && e.onGround && adx > 110) {
+                e.ai = Enemy::Windup; e.bstate = 0; e.aiT = 0.55f - 0.05f * e.form; e.vel.x = 0;
+                if (e.voiceT <= 0 && rng.Chance(0.5f)) { Sfx("goblin", ec, 0.7f, 0.7f - 0.05f * e.form); e.voiceT = 2.5f; }
+            }
+            else if (adx > 230 || (adx < 110 && adx > 50)) want = toward;   // close in to stabbing range, or to throwing range
+        } else if (sees) {
             e.facing = toward;
             if (e.throwCd <= 0 && e.onGround && adx > 50) {
                 e.ai = Enemy::Windup; e.aiT = 0.6f - 0.06f * e.form; e.vel.x = 0;
@@ -755,7 +856,7 @@ void Game::UpdateGoblin(Enemy& e, float dt) {
             if (want != 0 && (LedgeAhead(e, want) != 0 || lvl.IsSolid((int)((want > 0 ? e.box.x + e.box.w + 2 : e.box.x - 2) / TILE), (int)((e.box.y + e.box.h / 2) / TILE)))) want = 0;
             e.vel.x = want * spd * (e.slowT > 0 ? 0.5f : 1.0f);
             if (want != 0 && !sees) e.facing = want;
-            if (want != 0 && sees && adx < 120) e.facing = want;  // runs away facing where it goes
+            if (want != 0 && sees && adx < 120 && e.kind == 1) e.facing = want;  // runs away facing where it goes
         }
     }
     world::MoveAndCollide(lvl, e.box, e.vel, dt, e.onGround, false);
@@ -775,7 +876,7 @@ void Game::UpdateRocks(float dt) {
     }
     for (auto& r : rocks) {
         r.life -= dt;
-        r.vel.y += ROCK_G * dt;
+        r.vel.y += (r.type == 1 ? ROCK_G * 0.3f : ROCK_G) * dt;
         r.pos.x += r.vel.x * dt; r.pos.y += r.vel.y * dt;
         const int tx = (int)(r.pos.x / TILE), ty = (int)(r.pos.y / TILE);
         Box rb{ r.pos.x - 5, r.pos.y - 5, 10, 10 };
@@ -785,8 +886,8 @@ void Game::UpdateRocks(float dt) {
         else if (lvl.IsSolid(tx, ty) || (lvl.At(tx, ty) == world::Platform && r.vel.y > 0 && r.pos.y - ty * TILE < 10) || r.life <= 0 || r.pos.y > lvl.PixelH()) smash = true;
         if (smash) {
             r.alive = false;
-            Sfx("rock_smash", r.pos, 0.75f);
-            Burst(r.pos, { 130, 124, 112, 255 }, 8, 140);
+            if (r.type == 1) { Sfx("arrow_wood", r.pos, 0.7f, 0.8f); Burst(r.pos, { 120, 96, 70, 255 }, 6, 120); }
+            else { Sfx("rock_smash", r.pos, 0.75f); Burst(r.pos, { 130, 124, 112, 255 }, 8, 140); }
             Event(EV_BREAK, r.pos, r.vel.x, { 130, 124, 112, 255 });
         }
     }
@@ -950,6 +1051,7 @@ void Game::UpdateBird(Enemy& e, float dt) {
 // What is in front of an enemy's feet: 0 walkable (or a short step down), 1 a gap it can jump, 2 a drop it must not take
 int Game::LedgeAhead(const Enemy& e, int dir) const {
     int c = (int)((dir > 0 ? e.box.x + e.box.w + 2 : e.box.x - 2) / TILE);
+    if (lvl.IsLava(c)) return 1;                                  // lava ahead: treat it as a gap (jump it or stop)
     int row = (int)((e.box.y + e.box.h + 2) / TILE);
     for (int r = row; r < row + 4; ++r)
         if (lvl.At(c, r) != world::Empty) return 0;
@@ -970,8 +1072,10 @@ void Game::UpdateEnemies(float dt) {
         e.freezeT = std::max(0.0f, e.freezeT - dt); e.slowT = std::max(0.0f, e.slowT - dt); e.rootT = std::max(0.0f, e.rootT - dt);
         e.stunT = std::max(0.0f, e.stunT - dt);
         e.voiceT -= dt;
-        if (!e.flying && e.kind == 0 && e.ai == Enemy::Chase && e.voiceT <= 0 && rng.Chance(dt * 0.4f)) {   // the odd growl while hunting
-            Sfx("wolf_growl", Center(e.box), 0.45f, 1.05f - 0.12f * e.form); e.voiceT = 3.0f;
+        if (!e.flying && (e.kind == 0 || e.kind == 2) && e.ai == Enemy::Chase && e.voiceT <= 0 && rng.Chance(dt * 0.4f)) {   // the odd growl / hiss while hunting
+            if (e.kind == 2) Sfx("wolf_snarl", Center(e.box), 0.35f, 1.9f - 0.15f * e.form);
+            else Sfx("wolf_growl", Center(e.box), 0.45f, 1.05f - 0.12f * e.form);
+            e.voiceT = 3.0f;
         }
         if (e.bleedT > 0) {                                   // thorned roots
             e.bleedT -= dt; e.burnTick -= e.burnT > 0 ? 0 : dt;
@@ -987,7 +1091,15 @@ void Game::UpdateEnemies(float dt) {
             if (e.burnTick <= 0) { e.burnTick = 0.5f; DamageEnemy(e, e.burnDps * 0.5f, false, 0, true); if (!e.alive) continue; }
         }
         if (e.flying) { UpdateBird(e, dt); continue; }
-        if (e.kind == 1) { UpdateGoblin(e, dt); continue; }
+        if (int lc = (int)(Center(e.box).x / TILE); lvl.IsLava(lc)) {         // knocked into lava: burns up
+            int lrow = 0; for (const auto& lv : lvl.lava) if (lc >= lv.x0 && lc <= lv.x1) lrow = lv.row;
+            if (e.box.y + e.box.h > lrow * (float)TILE + 12) {
+                Burst(Center(e.box), { 255, 140, 40, 255 }, 14, 200);
+                DamageEnemy(e, e.hp + 1, false, 0, true);
+                if (!e.alive) continue;
+            }
+        }
+        if (e.kind == 1 || e.kind == 3) { UpdateGoblin(e, dt); continue; }
         const bool held = e.freezeT > 0 || e.rootT > 0 || e.stunT > 0;
         Vec ec = Center(e.box);
         float dx = pc.x - ec.x, adx = std::fabs(dx);
@@ -1140,11 +1252,13 @@ void Game::DamageEnemy(Enemy& e, float dmg, bool crit, float knockDir, bool dot)
         Text({ Center(e.box).x, e.box.y - 6 }, std::to_string((int)std::lround(dmg)) + (crit ? "!" : ""),
              crit ? Color{ 255, 210, 60, 255 } : Color{ 255, 255, 255, 255 });
         Burst(Center(e.box), { 150, 28, 28, 255 }, crit ? 6 : 3, 140);
-        Event(crit ? EV_CRIT : EV_HIT, Center(e.box), knockDir, (e.kind == 1 ? GOBLIN : WOLF)[e.form].body);
+        Event(crit ? EV_CRIT : EV_HIT, Center(e.box), knockDir, Form(e).body);
         Sfx(crit ? "hit_heavy" : "hit", Center(e.box), crit ? 0.9f : 0.7f);
         if (e.hp > 0 && e.voiceT <= 0) {
             if (e.flying) Sfx("hawk_screech", Center(e.box), 0.7f, 1.25f);
             else if (e.kind == 1) Sfx("goblin", Center(e.box), 0.7f, 1.3f);
+            else if (e.kind == 3) Sfx("goblin", Center(e.box), 0.7f, 0.75f);
+            else if (e.kind == 2) Sfx("wolf_hurt", Center(e.box), 0.45f, 1.9f);
             else Sfx("wolf_hurt", Center(e.box), 0.6f, 1.1f - 0.12f * e.form);
             e.voiceT = 0.8f;
         }
@@ -1154,6 +1268,8 @@ void Game::DamageEnemy(Enemy& e, float dmg, bool crit, float knockDir, bool dot)
         kills++;
         if (e.flying) { Sfx("hawk_screech", Center(e.box), 1.0f, 0.8f); Sfx("wings", Center(e.box), 0.7f, 0.8f); }
         else if (e.kind == 1) Sfx("goblin", Center(e.box), 0.9f, 0.8f);
+        else if (e.kind == 3) Sfx("goblin", Center(e.box), 0.9f, 0.55f);
+        else if (e.kind == 2) Sfx("wolf_die", Center(e.box), 0.6f, 1.8f);
         else Sfx("wolf_die", Center(e.box), 0.8f, 1.05f - 0.12f * e.form);
         shake = std::max(shake, 0.1f);
         int nOrbs = std::clamp(e.xp / 10, 1, 5);
@@ -1170,8 +1286,8 @@ void Game::DamageEnemy(Enemy& e, float dmg, bool crit, float knockDir, bool dot)
             if (scrolls.size() > before) Notice("A spell scroll dropped!", SPELLS[scrolls.back().spell].col);
         } else if (e.elite && rng.Chance(0.3f)) DropScroll(Center(e.box), -1, true);   // elites: new spell, or a rank if the hero's level allows
         else if (rng.Chance(0.015f)) DropScroll(Center(e.box));
-        Burst(Center(e.box), (e.kind == 1 ? GOBLIN : WOLF)[e.form].body, 6, 180);
-        Event(EV_DEATH, Center(e.box), e.scale, (e.kind == 1 ? GOBLIN : WOLF)[e.form].body);
+        Burst(Center(e.box), Form(e).body, 6, 180);
+        Event(EV_DEATH, Center(e.box), e.scale, Form(e).body);
     }
 }
 
@@ -1859,10 +1975,15 @@ void Game::DrawOverlay() {
         DrawText("HOLLOWROOT", VW / 2 - MeasureText("HOLLOWROOT", 40) / 2, 70, 40, { 255, 230, 160, 255 });
         DrawText("prototype M0", VW / 2 - MeasureText("prototype M0", 10) / 2, 116, 10, LIGHTGRAY);
         const char* lines[] = { "A/D move    SPACE jump (grab ledges while falling, SPACE to pull up)", "Q / Left mouse  sword combo    W / Right mouse  bow (hold to charge)",
-                                "1-4 spells   E/SHIFT roll (hold SHIFT: sprint)   TAB target   C character   F11 full screen", "", "Press ENTER to descend      L  load game      O  sound" };
+                                "1-4 spells   E/SHIFT roll (hold SHIFT: sprint)   TAB target   C character   F11 full screen", "", "Press ENTER to descend      L  load game      O  sound",
+                                "debug:  F9  start in the Crystal Caves  (in game: F9 skips to the next region)" };
         if (titleOpts) DrawVolumeMenu(170);
-        else for (int i = 0; i < 5; ++i)
-            DrawText(lines[i], VW / 2 - MeasureText(lines[i], 10) / 2, 170 + i * 18, 10, i == 4 ? Color{ 255, 220, 80, 255 } : WHITE);
+        else for (int i = 0; i < 6; ++i)
+            DrawText(lines[i], VW / 2 - MeasureText(lines[i], 10) / 2, 170 + i * 18, 10, i == 4 ? Color{ 255, 220, 80, 255 } : i == 5 ? Color{ 150, 150, 160, 255 } : WHITE);
+        {
+            const char* c0 = "Cave spider: \"Alien Bug Animated\" by CDmir (CC0)";
+            DrawText(c0, VW / 2 - MeasureText(c0, 10) / 2, VH - 43, 10, { 200, 200, 200, 200 });
+        }
         {   // third-party art credits (CC-BY requires attribution; CC0 credited as thanks)
             const char* c1 = "Hero & wolf models: Quaternius (CC0)";
             const char* c2 = "Hawk model: \"Hawk Lp Rigged\" by Sherkiz, via Poly Pizza (CC BY 4.0)";
