@@ -13,6 +13,49 @@ float Level::GroundYNear(int col, int* outCol) const {
     return -1;
 }
 
+// Ruins Deep: the first and last stretches of each depth are built by hand so the exits are part of the world.
+//  7: the street climbs to a cliff; a temple doorway opens into a passage that slopes down into the dark  -> depth 8
+//  8: begins inside that passage; ends at a broken spiral stair shaft with daylight spilling down          -> depth 9
+//  9: begins at the top of the stairwell, out in the open; ends at the citadel gate
+static void ShapeRuinsEnds(Level& L, rpg::Rng& r) {
+    const int step = RegionStep(L.depth), E = L.w - 28;
+    int base = -1;
+    for (int c = E - 1; c >= 0 && base < 0; --c) base = L.surf[c];
+    auto Set = [&](int c, int row) { if (c >= 0 && c < L.w) L.surf[c] = row; };
+    L.bridges.erase(std::remove_if(L.bridges.begin(), L.bridges.end(), [&](const Level::Span& b) { return b.x1 >= E || b.x0 < 12; }), L.bridges.end());
+    if (step == 0) {                                             // street (8) -> stairs climbing to the cliff (8) -> passage into the mountain (12)
+        const int top = std::max(base - 4, 8 + SKY_ROWS - 4);
+        for (int c = E; c < E + 8; ++c) Set(c, base);
+        for (int k = 0; k < 8; ++k) Set(E + 8 + k, base - std::min(4, (k + 2) / 2) < top ? top : base - std::min(4, (k + 2) / 2));
+        L.featX = E + 16; L.featX1 = L.w - 1; L.featRow = 4;
+        for (int c = L.featX; c < L.w; ++c) Set(c, top + std::min(5, (c - L.featX) / 2));
+        L.exitKind = 1;
+    } else if (step == 1) {                                      // approach (12) -> the shaft (7 wide) -> the lip at the top (9)
+        for (int c = E; c < L.w; ++c) Set(c, base);
+        L.featX = E + 12; L.featX1 = L.featX + 6;          // landings 3 wide on either side of a one-column gap
+        const int K = std::max(4, (base - 6) / 3);              // landings 3 rows apart up to a lip ~6 rows below the top of the level
+        L.featRow = base - 3 * K;
+        for (int c = L.featX1 + 1; c < L.w; ++c) Set(c, L.featRow);
+        L.exitKind = 2;
+    } else {                                                     // the citadel: broad steps up to a plaza and the gate
+        for (int c = E; c < E + 10; ++c) Set(c, base);
+        for (int k = 0; k < 6; ++k) Set(E + 10 + k, base - 1 - k / 2);
+        for (int c = E + 16; c < L.w; ++c) Set(c, base - 3);
+        L.featX = L.w - 4; L.featX1 = L.w - 1;
+        L.exitKind = 3;
+    }
+    if (step == 1) {                                             // depth 8 starts inside the passage, still sloping down from the doorway
+        L.entryKind = 1;
+        int b0 = L.surf[13] >= 0 ? L.surf[13] : base;
+        for (int c = 0; c <= 12; ++c) Set(c, b0 - std::max(0, (12 - c) / 2 - 1));
+    } else if (step == 2) {
+        L.entryKind = 2;                                         // depth 9: up the last of the stairs, out into the open
+        int b0 = L.surf[10] >= 0 ? L.surf[10] : base;
+        for (int c = 0; c <= 10; ++c) Set(c, b0);
+    }
+    (void)r;
+}
+
 static Level TryGenerate(uint32_t seed, int depth) {
     rpg::Rng r(seed ^ (uint32_t)(depth * 2654435761u));
     Level L;
@@ -20,7 +63,7 @@ static Level TryGenerate(uint32_t seed, int depth) {
     L.seed  = seed;
     const int chunks = 8 + std::min(depth, 6);
     L.w = chunks * CHUNK_W;
-    L.h = CHUNK_H + SKY_ROWS;
+    L.h = CHUNK_H + SKY_ROWS + (Region(depth) == 1 ? LAIR_DEPTH + 1 : 0);     // caves: extra rows below for the sinkhole lair
     L.tiles.assign((size_t)L.w * L.h, Empty);
     L.surf.assign(L.w, -1);
 
@@ -28,8 +71,19 @@ static Level TryGenerate(uint32_t seed, int depth) {
     int hgt = 12 + SKY_ROWS, x = 0;
     bool afterGap = false;
     const bool cave = Region(depth) == 1;
+    const bool ruins = Ruins(depth);
+    const int endRoom = ruins ? 30 : 14;                             // Ruins Deep: keep the last stretch clear for the exit (doorway, shaft, gate)
+    const int lairAt = cave ? r.Int(L.w * 2 / 5, L.w * 3 / 5) : -1;
     while (x < L.w) {
-        const bool middle = x > 12 && x < L.w - 14;
+        const bool middle = x > 12 && x < L.w - endRoom;
+        if (cave && !L.lair.on && x >= lairAt && !afterGap && x + LAIR_W + 16 < L.w) {
+            // the sinkhole: a long rope bridge over a deep shaft; rock ledges zig-zag down the left wall to the arena floor
+            L.lair = { true, x, x + LAIR_W - 1, hgt, hgt + LAIR_DEPTH };
+            L.bridges.push_back({ x, x + LAIR_W - 1, hgt });
+            for (int i = 0; i < LAIR_W; ++i) L.surf[x++] = hgt + LAIR_DEPTH;
+            afterGap = true;
+            continue;
+        }
         if (middle && !afterGap && r.Chance(cave ? 0.42f : 0.18f)) {
             // caves: chasms are the signature hazard - wider gaps, and sometimes a broken run of
             // stone pillars rising out of the abyss to hop across
@@ -72,9 +126,27 @@ static Level TryGenerate(uint32_t seed, int depth) {
         int seg = r.Int(3, 7);
         for (int i = 0; i < seg && x < L.w; ++i) L.surf[x++] = hgt;
     }
+    if (ruins) ShapeRuinsEnds(L, r);
     for (int c = 0; c < L.w; ++c)
         if (L.surf[c] >= 0)
             for (int y = L.surf[c]; y < L.h; ++y) L.tiles[(size_t)y * L.w + c] = Solid;
+    if (L.exitKind == 1)                                         // the mountain over the temple passage: rock above the tunnel's ceiling
+        for (int c = L.featX; c < L.w; ++c)
+            for (int y = 0; y <= L.surf[c] - L.featRow - 1; ++y) L.tiles[(size_t)y * L.w + c] = Solid;
+    if (L.exitKind == 2) {                                       // the shaft: broken stair landings zig-zag up to the daylight, 3 rows apart
+        const int base = L.surf[L.featX], K = (base - L.featRow) / 3;
+        for (int k = 1; k < K; ++k) {
+            const bool right = (K - 1 - k) % 2 == 0;            // the last landing sits beside the lip
+            const int a = right ? L.featX + 4 : L.featX, row = base - 3 * k;
+            for (int xx = a; xx < a + 3; ++xx) L.tiles[(size_t)row * L.w + xx] = Platform;
+        }
+    }
+
+    if (L.lair.on)                                               // ledges down the sinkhole wall, 3 rows apart, alternating
+        for (int k = 1; k * 3 < LAIR_DEPTH; ++k) {
+            int a = L.lair.x0 + (k % 2 ? 0 : 3);
+            for (int xx = a; xx < a + 3; ++xx) L.tiles[(size_t)(L.lair.bankRow + 3 * k) * L.w + xx] = Platform;
+        }
 
     // 2) One-way platforms (one chance per chunk)
     for (int c = 1; c < chunks; ++c) {
@@ -82,7 +154,8 @@ static Level TryGenerate(uint32_t seed, int depth) {
         int px = c * CHUNK_W + r.Int(4, 22), len = r.Int(3, 6);
         int base = 99;
         bool overLava = false;
-        for (int i = -1; i <= len; ++i) if (L.IsLava(px + i)) overLava = true;
+        for (int i = -1; i <= len; ++i) if (L.IsLava(px + i) || L.InLair(px + i)) overLava = true;
+        if (L.exitKind && px + len >= L.w - endRoom + 2) overLava = true;   // Ruins Deep: nothing floats over the exit stretch
         if (overLava) continue;                                  // nothing hangs over a lava flow (its stone pillar would stand in it)
         for (int i = 0; i < len; ++i) if (L.surf[px + i] >= 0) base = std::min(base, L.surf[px + i]);
         if (base == 99) base = 12 + SKY_ROWS;
@@ -130,7 +203,7 @@ static Level TryGenerate(uint32_t seed, int depth) {
     // 3) Wave markers: one per middle chunk
     for (int c = 1; c < chunks - 1; ++c) {
         int col = c * CHUNK_W + r.Int(8, 24), found = col;
-        while (col < L.w - 5 && (L.surf[col] < 0 || L.IsLava(col))) ++col;       // never on lava or a bridge
+        while (col < L.w - 5 && (L.surf[col] < 0 || L.IsLava(col) || L.InLair(col))) ++col;       // never on lava, a bridge or in the lair
         float gy = L.GroundYNear(col, &found);
         L.spawns.push_back({ found * (float)TILE + TILE / 2.0f, gy });
     }
@@ -139,7 +212,7 @@ static Level TryGenerate(uint32_t seed, int depth) {
     for (int c = 0; c < L.w; ++c) {
         if (L.surf[c] < 0) continue;
         float roll = r.Float();
-        if (L.IsLava(c) || L.IsLava(c - 1) || L.IsLava(c + 1)) continue;
+        if (L.IsLava(c) || L.IsLava(c - 1) || L.IsLava(c + 1) || L.InLair(c + 1) || L.InLair(c - 1)) continue;
         if (roll < 0.10f)      L.decor.push_back({ c * (float)TILE + 16, L.surf[c] * (float)TILE, r.Float(0.8f, 1.4f), 0 });
         else if (roll < 0.22f) L.decor.push_back({ c * (float)TILE + 16, L.surf[c] * (float)TILE, r.Float(0.7f, 1.2f), 1 });
         else if (roll < 0.27f) {
@@ -167,7 +240,8 @@ bool Validate(const Level& L, const char** why) {
     int lastX = 0, lastS = L.surf[0];
     if (lastS < 0) return fail("first column is a pit");
     for (int x = 1; x < L.w; ++x) {
-        if (L.surf[x] < 0) continue;
+        if (L.surf[x] < 0 || L.InLair(x)) continue;               // the lair is spanned by its bridge
+        if (L.InFeature(x) || (L.exitKind == 2 && x > L.featX1)) { lastX = x; lastS = L.surf[x]; continue; }   // the shaft is climbed on its landings
         int gap = x - lastX - 1, rise = lastS - L.surf[x];
         if (gap == 0 && rise > 3) return fail("step too high");
         bool bridged = false;
@@ -181,6 +255,10 @@ bool Validate(const Level& L, const char** why) {
     }
     for (const auto& b : L.bridges)
         for (int xx = b.x0; xx <= b.x1; ++xx) if (L.At(xx, b.row) != Platform) return fail("bridge missing planks");
+    if (L.lair.on) {
+        if (L.lair.floorRow >= L.h - 1) return fail("lair below the level");
+        for (int k = 1; k * 3 < LAIR_DEPTH; ++k) if (L.At(L.lair.x0 + (k % 2 ? 0 : 3), L.lair.bankRow + 3 * k) != Platform) return fail("lair ledge missing");
+    }
     if (L.spawns.empty()) return fail("no spawns");
     for (const auto& t : L.climbs) if (t.topRow <= 0) return fail("climbing tree without a top");
     return true;
@@ -199,12 +277,12 @@ Level Generate(uint32_t seed, int depth) {
 // cannot pass through their thickness (PLANK px at the top of the tile). The rest of the tile is open.
 constexpr float PLANK = 9.0f;
 
-void MoveAndCollide(const Level& L, Box& b, Vec& v, float dt, bool& onGround, bool dropThrough) {
+void MoveAndCollide(const Level& L, Box& b, Vec& v, float dt, bool& onGround, bool dropThrough, bool shoulderPlanks) {
     const float T = (float)TILE;
     auto Blocks = [&](int tx, int ty, float top, float bottom) {         // does tile block the vertical span [top, bottom)?
         uint8_t t = L.At(tx, ty);
         if (t == Solid) return true;
-        if (t == Platform) return !dropThrough && top < ty * T + PLANK && bottom > ty * T;
+        if (t == Platform) return !dropThrough && !shoulderPlanks && !L.IsBridge(tx, ty) && top < ty * T + PLANK && bottom > ty * T;
         return false;
     };
     // X axis
@@ -232,7 +310,7 @@ void MoveAndCollide(const Level& L, Box& b, Vec& v, float dt, bool& onGround, bo
         for (int tx = tx0; tx <= tx1; ++tx) {
             uint8_t t = L.At(tx, ty);
             if (t == Solid) { b.y = (ty + 1) * T; v.y = 0; break; }
-            if (t == Platform && !dropThrough && b.y < ty * T + PLANK) { b.y = ty * T + PLANK; v.y = 0; break; }   // head hits the planks
+            if (t == Platform && !dropThrough && !L.IsBridge(tx, ty) && b.y < ty * T + PLANK) { b.y = ty * T + PLANK; v.y = 0; break; }   // head hits the planks (bridges: jump through from below)
         }
     }
 }

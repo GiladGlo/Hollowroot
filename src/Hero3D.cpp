@@ -1,15 +1,11 @@
+#include "R3DInternal.h"
+
 // Hero3D.inl — the skinned hero: Quaternius CC0 "Ranger" outfit on the universal base rig, driven by the
 // retargeted Universal Animation Library (assets/hero/hero_anims.bin, built by tools/retarget/retarget.py).
 // Poses are world-space (model space) TRS per bone; each frame we sample + crossfade, add procedural tweaks
 // (bow aim, ledge hang), then CPU-skin every model part with raylib's UpdateModelAnimation. F4 = old hero.
 // Included from Render3D.cpp.
 
-static Transform HLerp(const Transform& a, const Transform& b, float u) {
-    return { Vector3Lerp(a.translation, b.translation, u), QuaternionSlerp(a.rotation, b.rotation, u), Vector3Lerp(a.scale, b.scale, u) };
-}
-static Matrix HMat(const Transform& t) {
-    return MatrixMultiply(QuaternionToMatrix(t.rotation), MatrixTranslate(t.translation.x, t.translation.y, t.translation.z));
-}
 static constexpr float HERO_SCALE = 0.7f;
 
 void Renderer::LoadHero() {
@@ -89,7 +85,7 @@ void Renderer::LoadHero() {
 // front edge (z) of the platform at a tile, matching how Build() dressed it: a branch, a treehouse deck or a shelf fungus
 float Renderer::PlatformFrontZ(const Game& g, int col, int row, float px) const {   // px: world x (units)
     const world::Level& L = g.lvl;
-    if (world::Region(g.depth) == 1) return 0.3f;                  // cave rock ledge
+    if (world::Region(g.depth) != 0) return 0.3f;                  // cave rock ledge / Ruins Deep stone landing
     for (const auto& t : L.climbs) if (col >= t.cx - 7 && col <= t.cx + 7 && row >= t.topRow && row < t.groundRow) return -0.15f;   // climbing-tree branch
     int x = col, xe = col;
     while (x > 0 && L.At(x - 1, row) == world::Platform) --x;
@@ -307,7 +303,16 @@ void Renderer::DrawHero(const Game& g) {
     Matrix sword;
     if (bowOn || p.hanging || p.pullT > 0) sword = MatrixMultiply(MatrixMultiply(MatrixMultiply(MatrixScale(ws, ws, ws), MatrixRotateZ(-150 * DEG2RAD)), MatrixTranslate(0.17f, 0.02f, -0.1f)), BoneW("pelvis"));
     else sword = MatrixMultiply(MatrixMultiply(MatrixMultiply(MatrixScale(ws, ws, ws), MatrixRotateX(-90 * DEG2RAD)), MatrixTranslate(0.0f, 0.09f, 0.02f)), handR);
-    Part(pm[PM_SWORD], sword, tint, attacking && !hurt ? 1.15f : 0);
+    const bool flame = p.swordTier > 0;
+    Part(pm[PM_SWORD], sword, flame ? Mix(tint, Color{ 255, 150, 70, 255 }, 0.55f) : tint, attacking && !hurt ? 1.15f : flame ? 0.55f : 0);
+    if (flame && !shadowPass) {                                       // Golemheart Blade: flames licking along the blade
+        const Vector3 h0 = Vector3Transform({ 0, -0.38f, 0 }, sword), t0 = Vector3Transform({ 0, -0.95f, 0 }, sword);
+        const int n = 1 + (int)(frameDt * (attacking ? 90 : 40));
+        for (int i = 0; i < n; ++i)
+            SpawnFlame(Vector3Lerp(h0, t0, FR(0.0f, 1.0f)), { FR(-0.15f, 0.15f), FR(0.5f, 1.1f), FR(-0.1f, 0.1f) }, FR(0.16f, 0.3f), FR(0.12f, 0.2f), 0);
+        if (FR(0, 1) < frameDt * 10) SpawnFlame(t0, { FR(-0.3f, 0.3f), FR(0.6f, 1.2f), 0 }, FR(0.4f, 0.7f), FR(0.03f, 0.05f), 3, { 255, 190, 80, 255 });
+        glows.push_back({ Vector3Lerp(h0, t0, 0.6f), 0.55f, { 255, 120, 40, 50 } });
+    }
 
     // sword trail (FX pass): a fading ribbon through the last blade positions
     if (!shadowPass) {
@@ -318,7 +323,7 @@ void Renderer::DrawHero(const Game& g) {
             if (heroTrail.size() > 7) heroTrail.erase(heroTrail.begin());
             for (size_t i = 1; i < heroTrail.size(); ++i) {
                 unsigned char al = (unsigned char)(150 * i / heroTrail.size());
-                Color c{ 170, 210, 255, al };
+                Color c = flame ? Color{ 255, 150, 60, al } : Color{ 170, 210, 255, al };
                 const auto& A = heroTrail[i - 1]; const auto& B = heroTrail[i];
                 trails.push_back({ A.first, A.second, B.second, c }); trails.push_back({ A.first, B.second, A.second, c });
                 trails.push_back({ A.first, B.second, B.first, c }); trails.push_back({ A.first, B.first, B.second, c });

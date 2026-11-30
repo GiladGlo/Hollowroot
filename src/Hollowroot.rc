@@ -1,0 +1,2 @@
+// Hollowroot app icon (Explorer, taskbar, window title bar). GLFW picks up the resource named GLFW_ICON for its windows.
+GLFW_ICON ICON "../assets/icon/hollowroot.ico"

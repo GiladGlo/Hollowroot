@@ -83,6 +83,8 @@ void Audio::Play(const std::string& name, float vol, float pitch, float pan) {
 void Audio::Update(Game& g, float dt) {
     if (!ok) return;
     master = g.MasterVol(); musicVol = g.vol[1]; fxVol = g.vol[2]; ambVol = g.vol[3];
+    const float duck = 1.0f - 0.5f * g.LowHp();                     // low health: the world fades back behind the heartbeat
+    musicVol *= duck; ambVol *= duck;
     UpdateMusic(g, dt);
     // ---- one-shots requested by the game this frame (positional: pan + distance falloff from the camera)
     for (const auto& r : g.sfxQueue) {
@@ -100,8 +102,8 @@ void Audio::Update(Game& g, float dt) {
     // ---- ambience: day birds / night crickets by depth, the stream, the campfire when near; random distant calls
     const bool playing = g.state != State::Title;
     const int region = world::Region(g.depth);
-    const float night = region == 0 ? (world::RegionStep(g.depth) == 2 ? 1.0f : 0.0f) : 1.0f;
-    const bool under = region != 0;                               // caves & ruins: no birds or crickets; water and drips echo
+    const float night = region == 1 ? 1.0f : (world::RegionStep(g.depth) == 2 ? 1.0f : 0.0f);   // Ruins Deep: dawn at 7, storm at 9
+    const bool under = world::Underground(g.depth);               // caves & catacombs: no birds or crickets; water and drips echo
     auto Target = [&](const char* n, float v) {
         auto it = loops.find(n);
         if (it == loops.end()) return;
@@ -141,7 +143,7 @@ void Audio::Update(Game& g, float dt) {
 void Audio::UpdateMusic(Game& g, float dt) {
     if (music.empty()) return;
     const bool title = g.state == State::Title || (g.state == State::Slots && g.slotReturn == State::Title);
-    const bool night = world::Region(g.depth) != 0 || world::RegionStep(g.depth) == 2;
+    const bool night = world::Region(g.depth) == 1 || world::Underground(g.depth) || world::RegionStep(g.depth) == 2;
     const char* pairA = night ? "night1" : "day1";
     const char* pairB = night ? "night2" : "day2";
     if (!title && (explore.empty() || (explore != pairA && explore != pairB))) explore = (g.depth % 2) ? pairA : pairB;

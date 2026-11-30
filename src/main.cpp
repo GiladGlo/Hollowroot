@@ -14,9 +14,14 @@ static int SelfTest() {
     int fails = 0;
     auto check = [&](bool ok, const char* what) { std::printf("[%s] %s\n", ok ? " OK " : "FAIL", what); if (!ok) ++fails; };
     check(rpg::XpToNext(1) == 100, "XP L1->2 = 100");
+    { Game rg; check(rg.TestRestart(), "Restart: clears combat and movement state, preserves progression"); }
     { Game bg; check(bg.TestBranchDrop(), "Branch: Down hangs below it, Down again drops through"); }
+    { Game gg; check(gg.TestGolem(), "Golem: wakes when the hero lands, slams shockwaves, armoured until its core is exposed"); }
+    { Game lc; check(lc.TestLairClimb(), "Lair: a jump from the top ledge goes up through the bridge and lands on it"); }
+    { Game fw; check(fw.TestFireWeapons(), "Weapons: Flame Blade and fire arrows set enemies alight"); }
     { Game lg; check(lg.TestLava(), "Lava: burns a quarter of max HP and throws the hero back onto the bank"); }
-    { Game sg; check(sg.TestSaveLoad(), "Save game: a saved run (seed, depth, level, stats, spells) loads back exactly"); }
+    { Game sg; check(sg.TestSaveLoad(), "Save game: round-trip progression and reject unsupported versions without changing the run"); }
+    { Game bg; check(bg.TestBowTurn(), "Bow: turning while drawing swings the aim round; the arrow flies the new way"); }
     { Game lg; check(lg.TestLedgeGrab(), "Ledge grab: hang while falling past a branch, jump pulls up onto it"); }
     check(rpg::XpToNext(10) == 3981, "XP L10->11 = 3981");
     check(rpg::XpToNext(30) == 23088, "XP L30->31 = 23088");
@@ -93,6 +98,19 @@ int main(int argc, char** argv) {
             for (int k = 1; k < argc; ++k) if (std::strcmp(argv[k], "--depth") == 0 && k + 1 < argc) d = std::max(1, std::atoi(argv[k + 1]));
             Game g; g.Init(); g.allSpells = spells; g.Sim(i + 1 < argc ? (float)std::atof(argv[i + 1]) : 120.0f, d); return 0;
         }
+        if (std::strcmp(argv[i], "--exittest") == 0 && i + 1 < argc) {   // headless: can the bot leave depth N through its exit?
+            int bad = 0;
+            for (uint32_t s = 1; s <= 300; ++s) {               // level validity over many seeds
+                const char* why = "";
+                world::Level L = world::Generate(s * 7919u, std::atoi(argv[i + 1]));
+                if (!world::Validate(L, &why)) { ++bad; std::printf("seed %u invalid: %s\n", s, why); }
+            }
+            for (uint32_t s = 1; s <= 6; ++s) { Game g; g.fixedSeed = s; g.Init(); bad += g.TestExit(std::atoi(argv[i + 1])); }
+            return bad;
+        }
+        if (std::strcmp(argv[i], "--benchdmg") == 0) { Game g; g.fixedSeed = 3; g.Init(); g.BenchWeapons(); return 0; }
+        if (std::strcmp(argv[i], "--heavyledge") == 0 && i + 1 < argc) { int bad = 0; for (int k : { 0, 1, 2, 3, 9 }) { Game g; g.fixedSeed = 11; g.Init(); bad += g.TestHeavyLedge(std::atoi(argv[i + 1]), k); } return bad; }
+        if (std::strcmp(argv[i], "--heavytest") == 0 && i + 1 < argc) { Game g; g.fixedSeed = 11; g.Init(); g.TestHeavy(std::atoi(argv[i + 1])); return 0; }   // headless: spawn a heavy ahead and trace it
         if (std::strcmp(argv[i], "--bot") == 0) botMode = true;
         if (std::strcmp(argv[i], "--seq") == 0 && i + 2 < argc) { seqStart = std::atoi(argv[i + 1]); seqStep = std::atoi(argv[i + 2]); botMode = true; }   // seq_NNN.png every step frames
         if (std::strcmp(argv[i], "--plat") == 0 && i + 1 < argc) platK = std::atoi(argv[i + 1]);   // with --shot: stand on platform k
@@ -130,6 +148,7 @@ int main(int argc, char** argv) {
     Renderer renderer;
     Audio audio;
     renderer.Init();
+    for (int i = 1; i < argc; ++i) if (std::strcmp(argv[i], "--creature-closeup") == 0) renderer.creatureCloseup = true;
     game.LoadSettings();
     audio.Init();
     for (int i = 1; i < argc; ++i) if (std::strcmp(argv[i], "--nort") == 0) renderer.rtFx = false;   // ray-traced-style effects off
@@ -146,7 +165,11 @@ int main(int argc, char** argv) {
     for (int i = 1; i < argc; ++i) if (std::strcmp(argv[i], "--hang") == 0) game.DebugHang();
     for (int i = 1; i < argc; ++i) if (std::strcmp(argv[i], "--hangunder") == 0) game.DebugHangUnder();
     for (int i = 1; i < argc; ++i) if (std::strcmp(argv[i], "--calm") == 0) game.DebugCalm();
+    for (int i = 1; i < argc; ++i) if (std::strcmp(argv[i], "--weapons") == 0) game.DebugWeapons();
+    for (int i = 1; i + 1 < argc; ++i) if (std::strcmp(argv[i], "--hp") == 0) game.DebugHp((float)std::atof(argv[i + 1]));   // start at N% health   // Flame Blade + 30 fire arrows
     for (int i = 1; i + 1 < argc; ++i) if (std::strcmp(argv[i], "--wolves") == 0) game.DebugWolves(std::atoi(argv[i + 1]));     // spawn N wolves / spiders ahead
+    for (int i = 1; i + 1 < argc; ++i) if (std::strcmp(argv[i], "--atexit") == 0) game.DebugAtExit(std::atoi(argv[i + 1]));   // stand N columns before the exit feature
+    for (int i = 1; i + 1 < argc; ++i) if (std::strcmp(argv[i], "--heavy") == 0) game.DebugHeavy(std::atoi(argv[i + 1]));     // spawn a Ruins Deep heavy ahead (5 sentinel, 6 troll)
     for (int i = 1; i + 1 < argc; ++i) if (std::strcmp(argv[i], "--goblins") == 0) game.DebugGoblins(std::atoi(argv[i + 1]));   // spawn N goblins ahead
     for (int i = 1; i + 1 < argc; ++i) if (std::strcmp(argv[i], "--remains") == 0) game.DebugAtRemains(std::atoi(argv[i + 1]));   // stand by the fallen adventurer (1 = search)
     for (int i = 1; i < argc; ++i) if (std::strcmp(argv[i], "--bowwalk") == 0) { game.debugHoldBow = true; game.debugWalk = true; }   // walk right with the bow drawn
@@ -157,12 +180,27 @@ int main(int argc, char** argv) {
     for (int i = 1; i + 1 < argc; ++i) if (std::strcmp(argv[i], "--notice") == 0) game.DebugNotice(argv[i + 1]);
     for (int i = 1; i + 1 < argc; ++i) if (std::strcmp(argv[i], "--lava") == 0) game.DebugAtSpan(false, std::atoi(argv[i + 1]));   // stand before the k-th lava flow
     for (int i = 1; i + 1 < argc; ++i) if (std::strcmp(argv[i], "--bridge") == 0) game.DebugAtSpan(true, std::atoi(argv[i + 1]));  // stand before the k-th bridge
+    for (int i = 1; i + 1 < argc; ++i) if (std::strcmp(argv[i], "--lair") == 0) game.DebugAtLair(std::atoi(argv[i + 1]));   // 0 bridge, 1 lair floor, 2 + core exposed
     for (int i = 1; i + 1 < argc; ++i) if (std::strcmp(argv[i], "--pit") == 0) game.DebugPit(std::atoi(argv[i + 1]));     // stand at the lip of the k-th pit
     for (int i = 1; i + 1 < argc; ++i) if (std::strcmp(argv[i], "--step") == 0) game.DebugStep(std::atoi(argv[i + 1]));   // stand next to the k-th 2+ row drop
     double perfStart = 0, worst = 0;
     std::string spikes;
     int frame = 0;
+    // Watchdog for runs started by ClaudeRunner (working dir ...\claude_run): never sit open waiting for a person.
+    // Quits after --maxtime seconds (default 120, 0 = off) or 3 s after the hero dies, and writes exit.txt with the reason.
+    const std::string wd = GetWorkingDirectory();
+    const bool underRunner = wd.size() >= 10 && wd.compare(wd.size() - 10, 10, "claude_run") == 0;
+    float maxTime = underRunner ? 120.0f : 0.0f;
+    for (int i = 1; i + 1 < argc; ++i) if (std::strcmp(argv[i], "--maxtime") == 0) maxTime = (float)std::atof(argv[i + 1]);
+    const double runStart = GetTime();
+    double deadSince = -1;
+    const char* exitWhy = "finished";
     while (!WindowShouldClose() && !game.wantQuit) {
+        if (maxTime > 0 && GetTime() - runStart > maxTime) { exitWhy = "timeout"; break; }
+        if (underRunner) {
+            if (game.HeroDead()) { if (deadSince < 0) deadSince = GetTime(); else if (GetTime() - deadSince > 3.0) { exitWhy = "hero died"; break; } }
+            else deadSince = -1;
+        }
         if (IsKeyPressed(KEY_F11) || ((IsKeyDown(KEY_LEFT_ALT) || IsKeyDown(KEY_RIGHT_ALT)) && IsKeyPressed(KEY_ENTER))) ToggleBorderlessWindowed();
         float dt = std::min(GetFrameTime(), 1.0f / 30.0f);
         game.Update(dt);
@@ -184,6 +222,8 @@ int main(int argc, char** argv) {
         }
         renderer.Draw(game);
         if (shotBow && bowShots == 2) break;
+        static int bowFrames = 0;
+        if (shotBow && ++bowFrames > 2400) break;                       // give up after ~40 s (no target to shoot at)
         if (seqStep > 0 && seqN >= 36) break;
         if (perfFrames > 0) {
             ++frame;
@@ -207,6 +247,7 @@ int main(int argc, char** argv) {
         }
         if (shot && frame > shotFrame) break;
     }
+    if (underRunner) if (FILE* xf = std::fopen("exit.txt", "w")) { std::fprintf(xf, "%s after %.1f s\n", exitWhy, GetTime() - runStart); std::fclose(xf); }
     renderer.Unload();
     audio.Unload();
     CloseWindow();

@@ -12,6 +12,7 @@
 
 class Game;
 struct Enemy;
+namespace r3d { struct MB; }
 
 class Renderer {
 public:
@@ -19,6 +20,7 @@ public:
     void Unload();
     void Draw(Game& g);          // renders a full frame (Begin/EndDrawing inside)
     const char* shotPath = nullptr;
+    bool creatureCloseup = false; // optional inspection camera for creature screenshots
     bool rtFx = true;                 // F6: ambient occlusion, contact shadows, stream reflections   // if set, the next frame is saved to this file
     float heroYawOff = 100;               // debug (--heroyaw): model yaw offset of the skinned hero
     // Renders the 3D characters into 256px pose-reference sprite sheets (+ .anim + per-animation strips)
@@ -68,8 +70,11 @@ private:
     void LoadScene(int w, int h);
     void UnloadScene();
 
-    Model cube{}, sphere{}, ring{};
-    std::vector<Model> chunks, waterChunks, fgChunks, barkChunks, leafChunks, groundChunks;
+    Model cube{}, sphere{}, ring{}, guardianStone{};
+    std::vector<Vector3> guardianVeins[2]; // pairs of points projected onto the weathered rock surface
+    std::vector<Model> chunks, waterChunks, fgChunks, barkChunks, leafChunks, groundChunks, caveLedgeChunks;
+    Texture2D caveLedgeTexture{}, caveLedgeDetail{};
+    void BuildCaveLedgeTextures();
     Texture2D leafTex{}, barkTex{}, groundTex{};
     Shader foliageSh{}, foliageDepth{}, groundSh{};
     struct Mush { Vector3 p; float s; Color cap; bool glow; };
@@ -113,6 +118,7 @@ private:
     Vector2 sunScreen{};
     std::vector<float> chunkX0;
     Model far{};
+    Model setPiece{};                                        // Ruins Deep: the exit / entry structures (temple, shaft, gate)
     bool built = false;
     uint32_t builtSeed = 0;
     int builtDepth = -1, levelRows = 0;
@@ -123,6 +129,18 @@ private:
     Camera3D cam{}, lightCam{};
     bool shadowPass = false;
     int region = 0;
+    bool under = false;                                      // underground: crystal caves, catacombs
+    void RuinLights(const Game& g);
+    void DrawRuinSky(const Game& g);
+    void DrawRuinAtmos(const Game& g);
+    struct Torch { Vector3 p; float ph; };
+    std::vector<Torch> torches;                               // Ruins Deep: wall torches / braziers (flame, glow, light)
+    std::vector<Vector3> doorGlows;                           // Ruins Deep: daylight openings (passage behind, shaft top)
+    void BuildTempleDoorway(r3d::MB& mb, const world::Level& L);  // Ruins3D.cpp set pieces
+    void BuildStairShaft(r3d::MB& mb, const world::Level& L);
+    void BuildPassageTop(r3d::MB& mb, const world::Level& L);
+    void BuildStairwellTop(r3d::MB& mb, const world::Level& L);
+    void BuildCitadelGate(r3d::MB& mb, const world::Level& L);
 public:
     struct CaveCrystal { Vector3 p; float h, w, ry, tx, tz; Color c; bool light; };
 private:
@@ -130,7 +148,13 @@ private:
     std::vector<float> caveCeil;                             // cave ceiling height per column
     void DrawCaveCrystals(const Game& g);
     struct LavaSpan { float x0, x1, y; };
-    std::vector<LavaSpan> lavaSpans;                          // lava flows crossing the path (surface height y)
+    std::vector<LavaSpan> lavaSpans;
+    struct Shaft { Vector3 p; float top, ph; };               // caves: pale light shafts from ceiling cracks (p = where they land)
+    struct MossGlow { Vector3 p; float r, ph; Color c; };     // caves: bioluminescent moss patches
+    std::vector<Shaft> caveShafts;
+    std::vector<MossGlow> caveMoss;
+    std::vector<float> riverY;                                 // caves: underground river surface height per column
+    void DrawCaveAtmos(const Game& g);                          // lava flows crossing the path (surface height y)
     Texture2D lavaTex{};
     void DrawLava(const Game& g);
     void CaveLights(const Game& g);                                          // 0 forest, 1 crystal caves, 2 ruins deep (world::Region)
@@ -162,7 +186,14 @@ private:
     struct Rig { Model m{}; std::vector<RigClip> clips; std::vector<int> map; ModelAnimation scratch{}; std::vector<Transform> pose; Transform* ptr = nullptr;
                  float fit = 1, base = 0; Vector3 center{}; bool ok = false; };
     struct Corpse { Enemy e{}; CreatureAnim s; float age = 0; };
-    Rig wolfRig, hawkRig, spiderRig;
+    Rig wolfRig, hawkRig;
+    Model spiderAbdomen[3]{}, spiderCarapace[3]{}, spiderOrb{}, spiderLeg{}, spiderFuzz{}, spiderLegFuzz{};
+    Texture2D spiderSkin[3][2]{}, spiderDetail[3][2]{}, spiderLegSkin{};
+    int locSurfaceGloss = -1, locSurfaceDetail = -1, locSurfaceFur = -1;
+    void BuildSpiderModels();
+    Model lizardHide[3]{}, lizardBelly[3]{}, lizardHead[3]{}, lizardJaw[3]{}, lizardTail{}, lizardTooth{};
+    Texture2D lizardSkin[3][2]{}, lizardDetail[3][2]{};
+    void BuildLizardModels();
     struct Humanoid { std::vector<Model> m; std::vector<std::vector<int>> map; std::vector<std::vector<Transform>> pose;
                       std::vector<Transform*> ptr; std::vector<ModelAnimation> scratch; std::vector<Transform> world; bool ok = false; };
     Humanoid goblinH;                                         // goblins: the hero's base body re-coloured, driven by hero_anims.bin
@@ -179,9 +210,13 @@ private:
     void DrawHawkRig(const Game& g, const Enemy& e, CreatureAnim& s);
     void DrawCorpses(const Game& g);
     void DrawGoblinRig(const Game& g, const Enemy& e, CreatureAnim& s, float sink = 0);
-    void DrawSpiderRig(const Game& g, const Enemy& e, CreatureAnim& s, float sink = 0, float deadT = -1);
+    void DrawSpider(const Game& g, const Enemy& e, CreatureAnim& s, float sink = 0, float deadT = -1);
     void DrawLizardRig(const Game& g, const Enemy& e, CreatureAnim& s, float sink = 0);
     void DrawSpear(Vector3 base, Vector3 dir, float len, Color shaft);
+    void DrawGolem(const Game& g, const Enemy& e);
+    void DrawSentinel(const Game& g, const Enemy& e);   // Heavy3D.cpp
+    void DrawTroll(const Game& g, const Enemy& e);
+    void DrawShocks(const Game& g);
     void DrawRocks(const Game& g);
     // ---- skinned hero (Quaternius CC0 character + retargeted animation library)
     struct HeroAnim { std::string name; int frames = 0; float fps = 30; std::vector<Transform> pose; };

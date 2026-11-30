@@ -53,7 +53,7 @@ void Game::RefreshSlots() {
             else if (k == "depth") si.depth = std::atoi(v.c_str());
             else if (k == "kills") si.kills = std::atoi(v.c_str());
             else if (k == "saved") si.when = v;
-            else if (k == "version") si.used = std::atoi(v.c_str()) >= 1;
+            else if (k == "version") si.used = std::atoi(v.c_str()) == SAVE_VERSION;
         }
     }
 }
@@ -70,6 +70,8 @@ bool Game::SaveSlot(int s) {
       << "level=" << pl.level << "\n" << "xp=" << pl.xp << "\n" << "attrPoints=" << pl.attrPoints << "\n" << "skillPoints=" << pl.skillPoints << "\n"
       << "str=" << pl.st.str << "\n" << "dex=" << pl.st.dex << "\n" << "int=" << pl.st.intl << "\n" << "vit=" << pl.st.vit << "\n" << "agi=" << pl.st.agi << "\n";
     for (int i = 0; i < NSPELL; ++i) f << "spell" << i << "=" << pl.spellRank[i] << "\n";
+    f << "rest=" << restDepth << "\n";
+    f << "blade=" << pl.swordTier << "\nwrank=" << pl.weaponRank << "\nshards=" << pl.emberShards << "\nfarrows=" << pl.fireArrows << "\nfcap=" << pl.fireArrowCap << "\n";
     f << "keys=";
     for (int i = 0; i < NSPELL; ++i) f << pl.slot[i];
     f << "\n";
@@ -83,7 +85,7 @@ bool Game::LoadSlot(int s) {
     std::ifstream f(SlotPath(s));
     if (!f) return false;
     std::string line;
-    int ver = 0, d = 1;
+    int ver = 0, d = 1, savedKills = 0, rest = 0;
     uint32_t seed = 1;
     Player np;                                                   // fresh hero, then apply the saved progression
     while (std::getline(f, line)) {
@@ -94,7 +96,7 @@ bool Game::LoadSlot(int s) {
         if (k == "version") ver = (int)v;
         else if (k == "seed") seed = (uint32_t)std::strtoul(line.c_str() + eq + 1, nullptr, 10);
         else if (k == "depth") d = std::max(1, (int)v);
-        else if (k == "kills") kills = (int)v;
+        else if (k == "kills") savedKills = (int)v;
         else if (k == "level") np.level = std::max(1, (int)v);
         else if (k == "xp") np.xp = std::max(0, (int)v);
         else if (k == "attrPoints") np.attrPoints = std::max(0, (int)v);
@@ -104,6 +106,12 @@ bool Game::LoadSlot(int s) {
         else if (k == "int") np.st.intl = (int)v;
         else if (k == "vit") np.st.vit = (int)v;
         else if (k == "agi") np.st.agi = (int)v;
+        else if (k == "rest") rest = std::max(0, (int)v);
+        else if (k == "blade") np.swordTier = std::clamp((int)v, 0, 1);
+        else if (k == "wrank") np.weaponRank = std::clamp((int)v, 0, 3);
+        else if (k == "shards") np.emberShards = std::clamp((int)v, 0, 2);
+        else if (k == "fcap") np.fireArrowCap = std::clamp((int)v, 0, 30);
+        else if (k == "farrows") np.fireArrows = std::clamp((int)v, 0, 30);
         else if (k == "keys") {                                   // spell order on keys 1-4 (must be a permutation)
             std::string v = line.substr(eq + 1);
             int sl[NSPELL]; bool seen[NSPELL] = {}, ok = v.size() >= (size_t)NSPELL;
@@ -112,10 +120,12 @@ bool Game::LoadSlot(int s) {
         }
         else if (k.rfind("spell", 0) == 0 && k.size() == 6) { int i = k[5] - '0'; if (i >= 0 && i < NSPELL) np.spellRank[i] = std::clamp((int)v, 0, SPELL_MAX_RANK); }
     }
-    if (ver < 1) return false;
+    if (f.bad() || ver != SAVE_VERSION) return false;
+    // Commit only after validation so rejected files cannot alter the current run.
+    kills = savedKills;
     pl = np;
     pl.hp = pl.st.MaxHp(); pl.mana = pl.st.MaxMana(); pl.stamina = pl.st.MaxStamina();
-    runSeed = seed; lostXp = 0; msgT = 0;
+    runSeed = seed; lostXp = 0; msgT = 0; restDepth = std::min(rest, d);
     EnterDepth(d);
     state = State::Playing;
     Notice(TextFormat("Loaded slot %d", s + 1), { 255, 200, 120, 255 });
@@ -197,6 +207,16 @@ bool Game::TestSaveLoad() {                                       // self-test: 
     pl = Player{}; runSeed = 77; EnterDepth(1);
     bool ok = LoadSlot(s) && runSeed == seed && depth == 3 && pl.level == 7 && pl.xp == 123 && pl.st.str == 9 && pl.st.agi == 8 &&
               pl.spellRank[SP_FROST] == 2 && pl.attrPoints == 4 && pl.slot[0] == 2 && pl.slot[2] == 0 && pl.hp == pl.st.MaxHp() && state == State::Playing;
+    // A failed load must leave the active run intact, even after reading kills.
+    kills = 42;
+    const float oldX = pl.box.x;
+    for (int version : { 0, SAVE_VERSION + 1 }) {
+        { std::ofstream bad(SlotPath(s), std::ios::trunc);
+          bad << "kills=999\nversion=" << version << "\nlevel=2\ndepth=1\nseed=77\n"; }
+        const bool rejected = !LoadSlot(s);
+        ok = rejected && kills == 42 && runSeed == seed && depth == 3 && pl.level == 7 &&
+             pl.xp == 123 && pl.box.x == oldX && state == State::Playing && ok;
+    }
     std::remove(SlotPath(s).c_str());
     return ok;
 }
@@ -216,6 +236,59 @@ bool Game::TestLava() {                                           // self-test: 
     const float cx = pl.box.x + pl.box.w / 2;
     const bool out = cx < lv.x0 * T || cx > (lv.x1 + 1) * T;
     return pl.hp < hp0 - pl.st.MaxHp() * 0.2f && out && pl.burnT > 0;
+}
+
+bool Game::TestLairClimb() {                                     // self-test: from the top sinkhole ledge (under the bridge) a jump reaches the bridge
+    StartRun(); EnterDepth(4);
+    if (!lvl.lair.on) return false;
+    const float T = (float)world::TILE;
+    enemies.clear();
+    pl.box.x = (lvl.lair.x0 + 1) * T; pl.box.y = (lvl.lair.bankRow + 3) * T - pl.box.h - 1; pl.vel = {}; pl.onGround = true;
+    Input in{}; forcedInput = &in;
+    for (int i = 0; i < 90; ++i) { in.jumpP = i == 2; in.jumpH = i >= 2 && i < 40; UpdatePlayer(1.0f / 60); }
+    forcedInput = nullptr;
+    return pl.onGround && std::fabs(pl.box.y + pl.box.h - lvl.lair.bankRow * T) < 2;
+}
+
+bool Game::TestFireWeapons() {                                  // self-test: the Flame Blade and fire arrows set enemies alight; X-less ammo use
+    StartRun(); enemies.clear();
+    pl.swordTier = 1; pl.fireArrowCap = pl.fireArrows = 30; pl.facing = 1;
+    SpawnWolf(pl.box.x + pl.box.w + 12, threat);
+    if (enemies.empty()) return false;
+    Enemy& w = enemies.back();
+    w.box.x = pl.box.x + pl.box.w + 6; w.box.y = pl.box.y + pl.box.h - w.box.h; w.hp = w.maxHp = 5000;
+    Input in{}; forcedInput = &in;
+    for (int i = 0; i < 30; ++i) { in.attack = i == 0; UpdatePlayer(1.0f / 60); }
+    forcedInput = nullptr;
+    const bool swordBurn = w.burnT > 0;
+    w.burnT = 0;
+    Arrow a; a.pos = { w.box.x + w.box.w / 2, w.box.y + w.box.h / 2 }; a.vel = { 300, 0 }; a.dmg = 5; a.fire = true; arrows.push_back(a);
+    UpdateProjectiles(1.0f / 60);
+    const bool arrowBurn = enemies.back().burnT > 0;
+    pl.fireArrows = 3; GiveFireArrows(50, 10);                     // a bundle never overfills the quiver
+    return swordBurn && arrowBurn && pl.fireArrows == 30;
+}
+
+bool Game::TestGolem() {                                          // self-test: the lair golem wakes, attacks, and is armoured until its core is exposed
+    StartRun(); EnterDepth(4);
+    if (!lvl.lair.on) return false;
+    DebugAtLair(1);
+    Enemy* gol = nullptr;
+    for (auto& e : enemies) if (e.kind == 4) gol = &e;
+    if (!gol) return false;
+    const float hp0 = pl.hp;
+    Input none{}; forcedInput = &none;
+    bool sawShock = false, hurt = false;
+    for (int i = 0; i < 60 * 8 && state == State::Playing; ++i) { const float before = pl.hp; Update(1.0f / 60); hurt = hurt || pl.hp < before; pl.hp = pl.st.MaxHp(); sawShock = sawShock || !shocks.empty(); }
+    forcedInput = nullptr;
+    gol = nullptr;
+    for (auto& e : enemies) if (e.kind == 4) gol = &e;
+    if (std::getenv("GOLEM_DEBUG")) std::printf("gol %d home %d hp %.0f/%.0f plhp %.0f->%.0f shock %d state %d\n", gol != nullptr, gol ? gol->home : -1, gol ? gol->hp : 0, gol ? gol->maxHp : 0, hp0, (float)hurt, sawShock, (int)state);
+    if (!gol || gol->home != 1 || !hurt) return false;
+    gol->bt = 0; float h = gol->hp; DamageEnemy(*gol, 100, false, 1, false); const float armoured = h - gol->hp;
+    gol->bt = 1; h = gol->hp; DamageEnemy(*gol, 100, false, 1, false); const float open = h - gol->hp;
+    if (std::getenv("GOLEM_DEBUG")) std::printf("armoured %.1f open %.1f\n", armoured, open);
+    return armoured < 40 && open > 100 && sawShock;
 }
 
 bool Game::TestBranchDrop() {                                      // self-test: Down on a branch -> hang below it -> Down again -> fall through
@@ -247,9 +320,9 @@ void Game::PlaceRemains() {
     const float T = (float)world::TILE;
     int best = -1, bestRow = -1;
     rpg::Rng r(runSeed * 31u + (uint32_t)depth * 977u);
-    for (int x = 14; x < lvl.w - 14; ++x) {
+    for (int x = 14; x < lvl.w - (world::Ruins(depth) ? 30 : 14); ++x) {
         bool ok = true;
-        for (int k = -2; k <= 2 && ok; ++k) ok = lvl.surf[x + k] >= 0 && std::abs(lvl.surf[x + k] - lvl.surf[x]) <= 1 && !lvl.IsLava(x + k);   // flat-ish, no pit edge, no lava
+        for (int k = -2; k <= 2 && ok; ++k) ok = lvl.surf[x + k] >= 0 && std::abs(lvl.surf[x + k] - lvl.surf[x]) <= 1 && !lvl.IsLava(x + k) && !lvl.InLair(x + k);   // flat-ish, no pit edge, no lava
         for (const auto& c : lvl.climbs) if (std::abs(c.cx - x) < 6) ok = false;
         if (!ok || std::fabs(x * T - campfire.x) < 10 * T || std::fabs(x * T - lvl.exit.x) < 8 * T) continue;
         bool platAbove = false;                                    // keep the spot open above (the player has to get there)
@@ -277,6 +350,13 @@ void Game::SearchRemains() {
     const int xp = 50 + 35 * depth;
     for (int k = 0; k < 6; ++k) { Orb o; o.pos = at; o.vel = { rng.Float(-130, 130), rng.Float(-300, -160) }; o.xp = xp / 6; orbs.push_back(o); }
     // one keepsake: a spell scroll (new spell, or a rank the hero's level allows), else an attribute point, else restoration
+    if (rng.Chance(unlockFire ? 0.4f : 0.25f)) {                  // the adventurer's quiver of fire arrows
+        const bool had = pl.fireArrowCap >= 30;
+        GiveFireArrows(30, 30);
+        Notice(had ? "You search the fallen adventurer... fire arrows: your quiver is full again" : "You search the fallen adventurer... a quiver of FIRE ARROWS!  [X] on/off", Color{ 255, 140, 50, 255 });
+        Burst(at, { 255, 140, 50, 255 }, 26, 170);
+        return;
+    }
     const size_t before = scrolls.size();
     if (rng.Chance(0.55f)) DropScroll({ at.x, at.y - 6 }, -1, true);
     if (scrolls.size() > before) Notice("You search the fallen adventurer... a spell scroll!", SPELLS[scrolls.back().spell].col);
@@ -302,12 +382,14 @@ void Game::LoadSettings() {
         for (int i = 0; i < 4; ++i) if (k == keys[i]) vol[i] = std::clamp(v, 0.0f, 1.0f);
         if (k == "muted") muted = v > 0.5f;
         if (k == "quality") gfxQuality = std::clamp((int)v, 0, 2);
+        if (k == "unlockBlade") unlockBlade = v > 0.5f;
+        if (k == "unlockFire") unlockFire = v > 0.5f;
     }
 }
 
 void Game::SaveSettings() {
     std::ofstream f(std::string(GetApplicationDirectory()) + "settings.cfg", std::ios::trunc);
-    f << "master=" << vol[0] << "\nmusic=" << vol[1] << "\neffects=" << vol[2] << "\nambience=" << vol[3] << "\nmuted=" << (muted ? 1 : 0) << "\nquality=" << gfxQuality << "\n";
+    f << "master=" << vol[0] << "\nmusic=" << vol[1] << "\neffects=" << vol[2] << "\nambience=" << vol[3] << "\nmuted=" << (muted ? 1 : 0) << "\nquality=" << gfxQuality << "\nunlockBlade=" << (unlockBlade ? 1 : 0) << "\nunlockFire=" << (unlockFire ? 1 : 0) << "\n";
 }
 
 namespace { Rectangle VolBar(int i, float y) { return { VW / 2.0f - 10, y + 16.0f + i * 15, 120, 9 }; } }
