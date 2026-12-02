@@ -275,8 +275,6 @@ void main() {
     float sway = 1.0 - vertexColor.a;
     float ph = uTime * 1.6 + wp.x * 0.4 + wp.z * 0.25;
     wp.x += (sin(ph) * 0.07 + sin(ph * 2.7 + wp.y) * 0.025) * sway;
-    wp.y += sin(ph * 1.9 + wp.x) * 0.02 * sway;
-    wp.z += cos(ph * 0.8) * 0.04 * sway;
     fragPos = wp.xyz;
     fragNormal = normalize(mat3(matNormal) * vertexNormal);
     fragColor = vertexColor;

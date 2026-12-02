@@ -9,7 +9,8 @@ constexpr int TILE    = 32;
 constexpr int CHUNK_W = 32;
 constexpr int CHUNK_H = 18;
 constexpr int LAIR_W = 14, LAIR_DEPTH = 12;   // caves: sinkhole width (columns) and depth (rows below the bridge)
-constexpr int SKY_ROWS = 12;   // extra open rows above the ground band (room for the climbing trees)
+constexpr int SKY_ROWS = 12;
+constexpr int APRON = 26;       // columns of scenery added on the left of every map (behind the start barrier)   // extra open rows above the ground band (room for the climbing trees)
 
 // regions, 3 depths each: 0 Whispering Forest (day, dusk, night), 1 Crystal Caves, 2 Ruins Deep. Past depth 9 they repeat.
 inline int Region(int depth) { return ((depth - 1) / 3) % 3; }
@@ -45,6 +46,7 @@ struct Level {
     bool IsBridge(int x, int y) const { for (const auto& b : bridges) if (y == b.row && x >= b.x0 && x <= b.x1) return true; return false; }   // rope/plank bridges: jump up through them, land on top
     bool InLair(int x) const { return lair.on && x >= lair.x0 && x <= lair.x1; }
     Vec start, exit;                // feet positions
+    int apron = 0;                  // scenery columns left of the playable map (the road carries on behind a barrier); collision walls them off
     // Ruins Deep: each depth has a real way in and out instead of a portal
     int exitKind = 0;               // 0 portal, 1 temple doorway into the mountain (depth 7), 2 sunlit shaft to climb (depth 8), 3 citadel gate (depth 9)
     int entryKind = 0;              // 0 none, 1 the passage down from the temple (depth 8), 2 out of a broken stairwell (depth 9)

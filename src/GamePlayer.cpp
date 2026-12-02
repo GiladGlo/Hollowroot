@@ -61,8 +61,10 @@ void Game::UpdatePlayer(float dt) {
 
     p.rollBuf = in.roll ? 0.25f : std::max(0.0f, p.rollBuf - dt);
     // Roll
-    if (in.roll && p.rollT <= 0 && p.rollCd <= 0 && p.stamina >= 10 && !tired) {
-        p.rollT = 0.30f; p.rollCd = st.RollCooldown(); SpendStamina(10);
+    const float rollCost = Has(items::L_WINDRUNNERS) ? 0.0f : 10.0f * std::max(0.0f, 1.0f - 0.3f * Rank(skills::HU_EVADE));
+    if (in.roll && p.rollT <= 0 && p.rollCd <= 0 && p.stamina >= rollCost && !tired) {
+        p.rollT = 0.30f; p.rollCd = st.RollCooldown(); if (rollCost > 0) SpendStamina(rollCost);
+        if (Rank(skills::BL_RIPOSTE)) p.riposteT = 1.5f;              // roll + 1.2 s
         Sfx("roll", Center(p.box), 0.8f);
         p.invuln = std::max(p.invuln, 0.30f); p.attackT = 0;
         if (dir) p.facing = dir;
@@ -93,6 +95,8 @@ void Game::UpdatePlayer(float dt) {
     p.vel.y = std::min(p.vel.y + g * dt, MAX_FALL);
 
     p.hp = std::min(st.MaxHp(), p.hp + st.HpRegen() * dt);
+    p.riposteT = std::max(0.0f, p.riposteT - dt); p.wardCd -= dt;
+    if (p.shieldT > 0) { p.shieldT -= dt; if (p.shieldT <= 0) p.shield = 0; }
 
     // Melee: 3-hit combo
     if (in.attack && p.attackT <= 0 && p.rollT <= 0) {
@@ -109,14 +113,23 @@ noSwing:
     if (p.attackT > 0) {
         float dur = p.combo == 3 ? 0.36f : 0.28f, el = dur - p.attackT;
         if (el >= 0.05f && el <= 0.17f) {
-            float w = p.combo == 3 ? 46.0f : 36.0f, h = p.combo == 3 ? 40.0f : 32.0f;
+            float w = (p.combo == 3 ? 46.0f : 36.0f) * (1.0f + 0.15f * Rank(skills::BL_SWEEP)), h = p.combo == 3 ? 40.0f : 32.0f;
             Box hb{ p.facing > 0 ? p.box.x + p.box.w : p.box.x - w, p.box.y + p.box.h / 2 - h / 2 - 2, w, h };
             for (auto& e : enemies) {
                 if (!e.alive || e.lastSwingHit == p.swingId || !Overlap(hb, e.box)) continue;
                 e.lastSwingHit = p.swingId;
                 bool crit = rng.Chance(st.CritChance());
-                float dmg = 12.0f * st.MeleeMult() * WeaponMult() * (p.swordTier ? 1.35f : 1.0f) * (p.combo == 3 ? 1.5f : 1.0f) * (crit ? 1.75f : 1.0f);
+                const bool rip = p.riposteT > 0;
+                if (rip) { crit = true; p.riposteT = 0; }
+                float dmg = 12.0f * st.MeleeMult() * WeaponMult() * (p.swordTier ? 1.35f : 1.0f) * (p.combo == 3 ? 1.5f + 0.2f * Rank(skills::BL_SWEEP) : 1.0f) * (crit ? st.CritMult() : 1.0f);
+                if (rip) dmg *= 1.3f;
+                if (Rank(skills::BL_BERSERK) && p.hp < st.MaxHp() * 0.4f) dmg *= 1.3f;
+                if (Rank(skills::BL_EXECUTE) && e.hp < e.maxHp * 0.3f) dmg *= 1.5f;
                 DamageEnemy(e, dmg, crit, (float)p.facing);
+                if (st.b.lifesteal > 0) p.hp = std::min(st.MaxHp(), p.hp + dmg * st.b.lifesteal);
+                if (Rank(skills::AR_SPELLBLADE)) p.mana = std::min(st.MaxMana(), p.mana + 2.0f);
+                if (Has(items::L_BLOODFANG) && e.alive) { e.bleedT = std::max(e.bleedT, 3.0f); e.bleedDps = std::max(e.bleedDps, dmg * 0.15f); }
+                if (Has(items::L_EMBERGRIPS) && !p.swordTier) Ignite(e, 2.5f, dmg * 0.25f);
                 if (p.swordTier) Ignite(e, 3.0f, dmg * 0.3f);            // Flame Blade: sets them alight
                 hitStop = 0.04f;
             }
@@ -132,7 +145,7 @@ noSwing:
         p.drawHold += dt;
         if (p.drawHold > BOW_DRAW) SpendStamina(9.0f * dt);   // holding a charged draw is tiring
         const bool shaky = p.stamina <= 0;
-        if (!shaky) p.charge = std::clamp((p.drawHold - BOW_DRAW) / 0.84f, 0.0f, 1.0f);
+        if (!shaky) p.charge = std::clamp((p.drawHold - BOW_DRAW) / (0.84f / (1.0f + 0.2f * Rank(skills::HU_DRAW))), 0.0f, 1.0f);
         p.bowAnim = BOW_ANIM - std::min(p.drawHold, BOW_DRAW - 0.001f);    // hold the full-draw pose
         Enemy* t = FindTarget(560);
         if (t) {
@@ -149,7 +162,7 @@ noSwing:
             Vec q = from, w = v;
             for (int i = 0; i < 60; ++i) {
                 for (int k = 0; k < 3; ++k) { w.y += ARROW_G * 0.012f; q.x += w.x * 0.012f; q.y += w.y * 0.012f; }
-                if (lvl.IsSolid((int)(q.x / TILE), (int)(q.y / TILE))) break;
+                if (lvl.At((int)(q.x / TILE), (int)(q.y / TILE)) != world::Empty) break;   // branches and platforms stop arrows too
                 aimArc.push_back(q);
             }
         }
@@ -158,10 +171,18 @@ noSwing:
             Arrow a;
             a.pos = from; a.vel = v; a.charge = p.charge;
             a.crit = p.charge >= 0.98f || rng.Chance(st.CritChance());
-            a.dmg = 9.0f * st.RangedMult() * WeaponMult() * (1.0f + 1.5f * p.charge) * (a.crit ? 1.75f : 1.0f);
+            a.dmg = 9.0f * st.RangedMult() * WeaponMult() * (1.0f + 1.5f * p.charge) * (a.crit ? st.CritMult() : 1.0f);
             a.life = 2.6f;
             if (p.fireOn && p.fireArrows > 0) { a.fire = true; --p.fireArrows; a.dmg *= 1.15f; Sfx("fire_cast", Center(p.box), 0.3f, 1.4f); }
+            if (Has(items::L_MOONSTRING)) a.pierce = 99; else if (Rank(skills::HU_PIERCE) && p.charge >= 0.98f) a.pierce = 3;
+            if (Has(items::L_EMBERGRIPS)) a.fire = true;
             arrows.push_back(a);
+            if (Rank(skills::HU_VOLLEY) && p.charge >= 0.98f)            // Volley: two more arrows fanned out
+                for (int k = -1; k <= 1; k += 2) {
+                    Arrow b2 = a; const float an = 0.11f * k, c = std::cos(an), s2 = std::sin(an);
+                    b2.vel = { a.vel.x * c - a.vel.y * s2, a.vel.x * s2 + a.vel.y * c }; b2.dmg *= 0.5f; b2.crit = false;
+                    arrows.push_back(b2);
+                }
             Sfx("bow_release", Center(p.box), 0.8f + 0.2f * p.charge, 1.1f - 0.2f * p.charge);
             p.drawing = false; p.bowCd = 0.34f; p.bowAnim = BOW_ANIM - BOW_DRAW; aimArc.clear();
         }
@@ -292,7 +313,7 @@ Game::Input Game::BotInput(float dt) {
     if (near && best < 300 && std::fmod(botT, 0.5f) < dt) {         // spells, by priority
         int close = 0;
         for (const auto& e : enemies) if (Dist(Center(e.box), pc) < 100) close++;
-        auto Ok = [&](int s) { return pl.spellRank[s] > 0 && pl.spellCd[s] <= 0 && pl.mana >= SpellCost(s, pl.spellRank[s]); };
+        auto Ok = [&](int s) { return pl.spellRank[s] > 0 && pl.spellCd[s] <= 0 && pl.mana >= ManaCost(s); };
         if (close >= 2 && Ok(SP_FROST)) in.spell = SP_FROST;
         else if (best < 150 && close >= 2 && Ok(SP_ROOT)) in.spell = SP_ROOT;
         else if (enemies.size() >= 3 && best < 250 && Ok(SP_LIGHTNING)) in.spell = SP_LIGHTNING;
@@ -328,10 +349,16 @@ Game::Input Game::BotInput(float dt) {
 
 void Game::DamagePlayer(float dmg, float knockDir) {
     if (pl.invuln > 0) return;
+    dmg *= 1.0f - pl.st.Reduction(depth);                           // armor
+    if (Rank(skills::BL_BERSERK) && pl.hp < pl.st.MaxHp() * 0.4f) dmg *= 0.9f;
+    if (pl.shield > 0) {                                            // Arcane Ward soaks it first
+        const float a = std::min(pl.shield, dmg); pl.shield -= a; dmg -= a;
+        Burst(Center(pl.box), { 140, 190, 255, 255 }, 6, 110);
+    }
     pl.hp -= dmg;
     if (pl.hp > 0) Sfx("hurt", Center(pl.box), 0.8f);
     pl.invuln = 0.7f; pl.hurtFlash = 0.2f;
-    pl.vel.x = knockDir * 220.0f; pl.vel.y = -220.0f;
+    if (!Has(items::L_STONEHEART)) { pl.vel.x = knockDir * 220.0f; pl.vel.y = -220.0f; }
     pl.attackT = 0;
     shake = 0.25f;
     Text(Center(pl.box), "-" + std::to_string((int)std::ceil(dmg)), { 255, 80, 80, 255 });
@@ -346,6 +373,7 @@ void Game::GainXp(int xp) {
         pl.level++;
         pl.attrPoints += 3;
         pl.skillPoints += 1;
+        RecalcBonus();
         pl.hp = pl.st.MaxHp();
         Text({ Center(pl.box).x, pl.box.y - 16 }, "LEVEL UP!", { 255, 220, 80, 255 });
         SfxUi("levelup", 0.8f);

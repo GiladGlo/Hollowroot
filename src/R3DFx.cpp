@@ -498,6 +498,23 @@ void Renderer::DrawFx(const Game& g) {
                 glows.push_back({ Vector3Add(p, { std::sin(i * 2.1f + g.time) * 0.25f, -0.2f + u * 0.9f, 0.1f }), 0.12f, { c.r, c.g, c.b, (unsigned char)(120 * (1 - u)) } });
             }
         }
+        for (const auto& l : g.loot) {                       // gear on the ground: a tied leather pouch with a light beam in its rarity colour
+            const Color c = items::RarityColor(l.it.rarity);
+            const bool rest = l.vel.x == 0 && l.vel.y == 0;
+            const float bob = rest ? 0.05f * std::sin(g.time * 2.2f + l.pos.x) : 0;
+            Vector3 p = Vector3Add(W(l.pos.x, l.pos.y, 0.25f), { 0, 0.12f + bob, 0 });
+            Matrix spin = MatrixRotateY(g.time * 0.9f + l.pos.x * 0.1f);
+            auto At = [&](Vector3 sz, Vector3 off) { return MatrixMultiply(MatrixMultiply(MatrixScale(sz.x, sz.y, sz.z), MatrixTranslate(off.x, off.y, off.z)), MatrixMultiply(spin, MatrixTranslate(p.x, p.y, p.z))); };
+            Part(sphere, At({ 0.26f, 0.22f, 0.26f }, { 0, 0, 0 }), { 120, 84, 50, 255 }, 0.0f);
+            Part(sphere, At({ 0.12f, 0.08f, 0.12f }, { 0, 0.2f, 0 }), { 96, 66, 40, 255 }, 0.0f);
+            Part(cube, At({ 0.2f, 0.035f, 0.2f }, { 0, 0.15f, 0 }), c, 1.6f);           // coloured tie
+            Part(sphere, At({ 0.07f, 0.07f, 0.07f }, { 0, 0.29f, 0 }), c, 2.0f);
+            glows.push_back({ p, 0.6f + 0.1f * l.it.rarity, { c.r, c.g, c.b, (unsigned char)(70 + 20 * l.it.rarity) } });
+            const int beam = 2 + 2 * l.it.rarity;                // taller beams for better finds
+            for (int k = 1; k <= beam; ++k)
+                glows.push_back({ { p.x, p.y + k * 0.6f, p.z }, 0.32f + 0.03f * k, { c.r, c.g, c.b, (unsigned char)std::max(6, 52 - (44 / beam) * k) } });
+            if (l.it.rarity >= items::R_RARE && FR(0, 1) < fdt * 8) glows.push_back({ { p.x + FR(-0.3f, 0.3f), p.y + FR(0, 1.2f), p.z }, 0.09f, { 255, 240, 190, 170 } });
+        }
         for (size_t i = 0; i < g.lvl.climbs.size() && i < g.cacheOpen.size(); ++i) {   // treetop treasure: golden acorn in the nest + beacon
             if (g.cacheOpen[i]) continue;
             Vector3 c = W(g.lvl.climbs[i].cache.x, g.lvl.climbs[i].cache.y, -0.45f);

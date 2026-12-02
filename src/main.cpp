@@ -10,11 +10,19 @@
 #include <cstring>
 #include <string>
 
+#ifdef _WIN32
+void ApplyWindowIcon(void* handle);
+#endif
+
 static int SelfTest() {
     int fails = 0;
     auto check = [&](bool ok, const char* what) { std::printf("[%s] %s\n", ok ? " OK " : "FAIL", what); if (!ok) ++fails; };
     check(rpg::XpToNext(1) == 100, "XP L1->2 = 100");
     { Game rg; check(rg.TestRestart(), "Restart: clears combat and movement state, preserves progression"); }
+    { Game lg; check(lg.TestLineOfSight(), "Line of sight: spells and shots don't pass through branches / platforms"); }
+    { Game ng; check(ng.TestNewGame(), "New game from the title: level 1, depth 1, no spells / skills / campfire"); }
+    { Game pg; check(pg.TestPitDrops(), "Pit: an enemy knocked into a pit dies at the lip and its drops can be picked up"); }
+    { Game ig; check(ig.TestItems(), "Gear + skill tree: rolls, save strings, equip / swap / salvage, tier gates, bonuses"); }
     { Game bg; check(bg.TestBranchDrop(), "Branch: Down hangs below it, Down again drops through"); }
     { Game gg; check(gg.TestGolem(), "Golem: wakes when the hero lands, slams shockwaves, armoured until its core is exposed"); }
     { Game lc; check(lc.TestLairClimb(), "Lair: a jump from the top ledge goes up through the bridge and lands on it"); }
@@ -93,6 +101,7 @@ int main(int argc, char** argv) {
     for (int i = 1; i < argc; ++i) if (std::strcmp(argv[i], "--spells") == 0) spells = true;   // start with all spells learned
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--selftest") == 0) return SelfTest();
+        if (std::strcmp(argv[i], "--balance") == 0) { Game bg; bg.BalanceReport(); return 0; }
         if (std::strcmp(argv[i], "--sim") == 0) {
             int d = 1;
             for (int k = 1; k < argc; ++k) if (std::strcmp(argv[k], "--depth") == 0 && k + 1 < argc) d = std::max(1, std::atoi(argv[k + 1]));
@@ -128,28 +137,46 @@ int main(int argc, char** argv) {
     }
 
     SetTraceLogCallback(GpuLog);
-    bool fullscreen = false;
+    bool fullscreen = false, customSize = false;
     for (int i = 1; i < argc; ++i) if (std::strcmp(argv[i], "--fullscreen") == 0) fullscreen = true;
     bool noVsync = false; int winW = 1280, winH = 720;
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--novsync") == 0) noVsync = true;                     // uncapped fps (benchmarking)
-        if (std::strcmp(argv[i], "--res") == 0 && i + 2 < argc) { winW = std::atoi(argv[i + 1]); winH = std::atoi(argv[i + 2]); }
+        if (std::strcmp(argv[i], "--res") == 0 && i + 2 < argc) { winW = std::max(1,std::atoi(argv[i + 1])); winH = std::max(1,std::atoi(argv[i + 2])); customSize=true; }
     }
     SetConfigFlags(FLAG_WINDOW_RESIZABLE | (noVsync ? 0 : FLAG_VSYNC_HINT) | FLAG_MSAA_4X_HINT);
     InitWindow(winW, winH, "Hollowroot");
     SetExitKey(KEY_NULL);
-    if (fullscreen) ToggleBorderlessWindowed();
+#ifdef _WIN32
+    ApplyWindowIcon(GetWindowHandle());
+#endif
     SetTargetFPS(noVsync ? 0 : 144);
 
     Game game;
     for (int i = 1; i + 1 < argc; ++i) if (std::strcmp(argv[i], "--seed") == 0) game.fixedSeed = (uint32_t)std::atoi(argv[i + 1]);
     game.Init();
+    game.LoadSettings();
+    if (argc > 1 && !fullscreen) {                                   // debugging / testing: always a 1280x720 window (or --res), ignoring the saved display mode
+        game.debugDisplay = true; game.userDisplayMode = game.displayMode; game.userWinW = game.windowWidth; game.userWinH = game.windowHeight;
+        game.displayMode = DisplayMode::Windowed; game.windowWidth = winW; game.windowHeight = winH;
+        game.ApplyDisplay(DisplayMode::Windowed);
+        SetWindowSize(winW, winH);
+    }
+    else {
+        if(customSize) { game.windowWidth=winW; game.windowHeight=winH; }
+        if(customSize && !fullscreen) game.displayMode=DisplayMode::Windowed;
+        else game.ApplyDisplay(fullscreen ? DisplayMode::Borderless : game.displayMode);
+    }
     game.allSpells = spells;
     Renderer renderer;
     Audio audio;
     renderer.Init();
     for (int i = 1; i < argc; ++i) if (std::strcmp(argv[i], "--creature-closeup") == 0) renderer.creatureCloseup = true;
-    game.LoadSettings();
+    for(int i=1;i<argc;++i)if(std::strcmp(argv[i],"--cypress-closeup")==0)renderer.cypressCloseup=true;
+    for(int i=1;i<argc;++i)if(std::strcmp(argv[i],"--guardian-turn-preview")==0){renderer.guardianTurnPreview=true;renderer.creatureCloseup=true;}
+    for(int i=1;i<argc;++i)if(std::strcmp(argv[i],"--anatomy-check")==0){bool ok=renderer.CheckRuinsAnatomy();renderer.Unload();CloseWindow();return ok?0:1;}
+    for(int i=1;i<argc;++i)if(std::strcmp(argv[i],"--golem-check")==0){bool ok=renderer.CheckGolemModels();renderer.Unload();CloseWindow();return ok?0:1;}
+    for(int i=1;i<argc;++i)if(std::strcmp(argv[i],"--hawk-check")==0){bool ok=renderer.CheckHawkModels();renderer.Unload();CloseWindow();return ok?0:1;}
     audio.Init();
     for (int i = 1; i < argc; ++i) if (std::strcmp(argv[i], "--nort") == 0) renderer.rtFx = false;   // ray-traced-style effects off
     for (int i = 1; i + 1 < argc; ++i) if (std::strcmp(argv[i], "--heroyaw") == 0) renderer.heroYawOff = (float)std::atof(argv[i + 1]);   // debug: hero model yaw offset
@@ -175,14 +202,20 @@ int main(int argc, char** argv) {
     for (int i = 1; i < argc; ++i) if (std::strcmp(argv[i], "--bowwalk") == 0) { game.debugHoldBow = true; game.debugWalk = true; }   // walk right with the bow drawn
     for (int i = 1; i + 1 < argc; ++i) if (std::strcmp(argv[i], "--pause") == 0) game.DebugPause(std::atoi(argv[i + 1]));   // 0 pause menu, 1 title sound options
     for (int i = 1; i < argc; ++i) if (std::strcmp(argv[i], "--swapkeys") == 0) game.DebugSwapKeys();
+    for (int i = 1; i < argc; ++i) if (std::strcmp(argv[i], "--atstart") == 0) game.DebugAtStart();   // stand at the depth's start (left edge)
+    for (int i = 1; i + 1 < argc; ++i) if (std::strcmp(argv[i], "--gear") == 0) game.DebugGear(std::atoi(argv[i + 1]));     // fill the gear + N bag items (9+: rare + a legendary)
+    for (int i = 1; i + 1 < argc; ++i) if (std::strcmp(argv[i], "--loot") == 0) game.DebugLoot(std::atoi(argv[i + 1]));     // N gear drops ahead
+    for (int i = 1; i + 1 < argc; ++i) if (std::strcmp(argv[i], "--panel") == 0) game.DebugPanel(std::atoi(argv[i + 1]));   // open the character screen on tab 0/1/2
     for (int i = 1; i + 1 < argc; ++i) if (std::strcmp(argv[i], "--rank") == 0) game.DebugRanks(std::atoi(argv[i + 1]));     // all spells at rank N (with --spells)
     for (int i = 1; i + 1 < argc; ++i) if (std::strcmp(argv[i], "--fire") == 0) game.DebugAtFire(std::atoi(argv[i + 1]));     // stand at the campfire (1 save menu, 2 load menu)
     for (int i = 1; i + 1 < argc; ++i) if (std::strcmp(argv[i], "--notice") == 0) game.DebugNotice(argv[i + 1]);
     for (int i = 1; i + 1 < argc; ++i) if (std::strcmp(argv[i], "--lava") == 0) game.DebugAtSpan(false, std::atoi(argv[i + 1]));   // stand before the k-th lava flow
     for (int i = 1; i + 1 < argc; ++i) if (std::strcmp(argv[i], "--bridge") == 0) game.DebugAtSpan(true, std::atoi(argv[i + 1]));  // stand before the k-th bridge
+    for(int i=1;i+1<argc;++i)if(std::strcmp(argv[i],"--hawk")==0)renderer.DebugHawk(game,std::atoi(argv[i+1]));
     for (int i = 1; i + 1 < argc; ++i) if (std::strcmp(argv[i], "--lair") == 0) game.DebugAtLair(std::atoi(argv[i + 1]));   // 0 bridge, 1 lair floor, 2 + core exposed
     for (int i = 1; i + 1 < argc; ++i) if (std::strcmp(argv[i], "--pit") == 0) game.DebugPit(std::atoi(argv[i + 1]));     // stand at the lip of the k-th pit
     for (int i = 1; i + 1 < argc; ++i) if (std::strcmp(argv[i], "--step") == 0) game.DebugStep(std::atoi(argv[i + 1]));   // stand next to the k-th 2+ row drop
+    for(int i=1;i+1<argc;++i)if(std::strcmp(argv[i],"--bridge-center")==0)renderer.DebugBridgeCenter(game,std::atoi(argv[i+1]));
     double perfStart = 0, worst = 0;
     std::string spikes;
     int frame = 0;
@@ -201,7 +234,8 @@ int main(int argc, char** argv) {
             if (game.HeroDead()) { if (deadSince < 0) deadSince = GetTime(); else if (GetTime() - deadSince > 3.0) { exitWhy = "hero died"; break; } }
             else deadSince = -1;
         }
-        if (IsKeyPressed(KEY_F11) || ((IsKeyDown(KEY_LEFT_ALT) || IsKeyDown(KEY_RIGHT_ALT)) && IsKeyPressed(KEY_ENTER))) ToggleBorderlessWindowed();
+        if (IsKeyPressed(KEY_F11) || ((IsKeyDown(KEY_LEFT_ALT) || IsKeyDown(KEY_RIGHT_ALT)) && IsKeyPressed(KEY_ENTER)))
+            game.ChangeDisplayMode(game.displayMode==DisplayMode::Windowed ? DisplayMode::Borderless : DisplayMode::Windowed);
         float dt = std::min(GetFrameTime(), 1.0f / 30.0f);
         game.Update(dt);
         audio.Update(game, dt);

@@ -113,7 +113,7 @@ void Game::DrawHud() {
             const Color tag = on ? fc : Color{ 150, 150, 160, 255 };
             DrawRectangle(x + SZ - nw - 4, by - 1, nw + 5, 10, tag);
             DrawText(n, x + SZ - nw - 2, by - 1, 10, BLACK);
-            DrawText("X", x + 2, by + 1, 10, WHITE);
+            { std::string kn = KName(ctl::A_FIRE); if (kn.size() > 3) kn = kn.substr(0, 3); DrawText(kn.c_str(), x + 2, by + 1, 10, WHITE); }
         }
         if (pl.emberShards > 0 && pl.weaponRank < 3) DrawText(TextFormat("shards %d/3", pl.emberShards), x - SZ - GAP, by + SZ + 2, 10, { 255, 190, 110, 255 });
     }
@@ -121,7 +121,7 @@ void Game::DrawHud() {
         const int i = pl.slot[slotK];
         const SpellDef& d = SPELLS[i];
         int x = bx0 + slotK * (SZ + GAP), cx = x + SZ / 2, cy = by + SZ / 2;
-        bool known = pl.spellRank[i] > 0, ready = known && pl.spellCd[i] <= 0 && pl.mana >= SpellCost(i, pl.spellRank[i]);
+        bool known = pl.spellRank[i] > 0, ready = known && pl.spellCd[i] <= 0 && pl.mana >= ManaCost(i);
         DrawRectangle(x, by, SZ, SZ, { 10, 10, 16, 190 });
         Color c = known ? d.col : Color{ 80, 80, 90, 255 };
         if (known && !ready) c = { (unsigned char)(c.r / 2), (unsigned char)(c.g / 2), (unsigned char)(c.b / 2), 255 };
@@ -132,10 +132,11 @@ void Game::DrawHud() {
         }
         if (!known) DrawText("?", cx - 3, cy - 5, 10, { 150, 150, 160, 255 });
         DrawRectangleLines(x, by, SZ, SZ, ready ? d.col : Color{ 90, 90, 100, 255 });
-        DrawText(TextFormat("%d", slotK + 1), x + 2, by + 1, 10, WHITE);
+        { std::string kn = KName(ctl::A_SPELL1 + slotK); if (kn.size() > 3) kn = kn.substr(0, 3); DrawText(kn.c_str(), x + 2, by + 1, 10, WHITE); }   // the bound key
+
         if (known) {
             for (int k = 0; k < pl.spellRank[i]; ++k) DrawRectangle(x + 3 + k * 4, by + SZ - 4, 3, 2, d.col);
-            DrawText(TextFormat("%d", (int)SpellCost(i, pl.spellRank[i])), x + SZ - MeasureText(TextFormat("%d", (int)SpellCost(i, pl.spellRank[i])), 10) - 2, by + 1, 10, { 140, 180, 255, 255 });
+            DrawText(TextFormat("%d", (int)ManaCost(i)), x + SZ - MeasureText(TextFormat("%d", (int)ManaCost(i)), 10) - 2, by + 1, 10, { 140, 180, 255, 255 });
         }
     }
     if (msgT > 0) {
@@ -159,17 +160,22 @@ void Game::DrawHud() {
             return cst;
         };
         const float bands[3] = { 86.0f, 132.0f, (float)VH - 66 };
-        int cur = 1; float best = 1e30f, curCost = 0;
-        for (int i = 0; i < 3; ++i) { float c = Cost(bands[i]); if (std::fabs(bands[i] - msgTargetY) < 1) curCost = c; if (c < best) { best = c; cur = i; } }
-        if (msgTargetY < 0 || best < curCost * 0.6f - 50) msgTargetY = bands[cur];
-        msgY += (msgTargetY - msgY) * std::min(1.0f, GetFrameTime() * 10);
+        if (heavyNotice) {
+            msgY = 68.0f;  // just below the quick slots
+            msgTargetY = -1;
+        } else {
+            int cur = 1; float best = 1e30f, curCost = 0;
+            for (int i = 0; i < 3; ++i) { float c = Cost(bands[i]); if (std::fabs(bands[i] - msgTargetY) < 1) curCost = c; if (c < best) { best = c; cur = i; } }
+            if (msgTargetY < 0 || best < curCost * 0.6f - 50) msgTargetY = bands[cur];
+            msgY += (msgTargetY - msgY) * std::min(1.0f, GetFrameTime() * 10);
+        }
         const float fade = std::min(1.0f, msgT);
         Color c = msgCol; c.a = (unsigned char)(255 * fade);
         DrawRectangle(VW / 2 - w / 2 - 8, (int)msgY - 3, w + 16, fs + 7, { 0, 0, 0, (unsigned char)(110 * fade) });
         DrawText(msg.c_str(), VW / 2 - w / 2, (int)msgY, fs, c);
     } else msgTargetY = -1;
     if (NearCampfire() || NearRemains()) {                       // campfire / remains prompt
-        const char* t = NearRemains() ? "[F]  Search the remains" : "[F]  Rest & save";
+        const char* t = TextFormat("[%s]  %s", KName(ctl::A_INTERACT).c_str(), NearRemains() ? "Search the remains" : "Rest & save");
         float a = 0.75f + 0.25f * std::sin(time * 4);
         DrawText(t, VW / 2 - MeasureText(t, 10) / 2, VH - 34, 10, { 255, 210, 140, (unsigned char)(255 * a) });
     }
@@ -186,9 +192,15 @@ void Game::DrawHud() {
     DrawText(TextFormat("XP %d / %d", pl.xp, need), 8, VH - 16, 10, { 210, 190, 255, 255 });
 
     if (pl.attrPoints > 0 && std::fmod(time, 1.0f) < 0.7f) {
-        const char* t = TextFormat("+%d attribute points  [C]", pl.attrPoints);
+        const char* t = TextFormat("+%d attribute points  [%s]", pl.attrPoints, KName(ctl::A_CHAR).c_str());
         DrawText(t, VW - MeasureText(t, 10) - 8, VH - 16, 10, { 255, 220, 80, 255 });
     }
+    {                                                            // second line: new gear in the bag, unspent skill points
+        int y = VH - 28;
+        if (newGearT > 0 && std::fmod(time, 1.0f) < 0.7f) { const char* t = TextFormat("new gear in the bag  [%s]", KName(ctl::A_GEAR).c_str()); DrawText(t, VW - MeasureText(t, 10) - 8, y, 10, { 255, 214, 80, 255 }); y -= 12; }
+        if (pl.skillPoints > 0 && std::fmod(time + 0.5f, 1.0f) < 0.7f) { const char* t = TextFormat("+%d skill point%s  [%s]", pl.skillPoints, pl.skillPoints > 1 ? "s" : "", KName(ctl::A_SKILLS).c_str()); DrawText(t, VW - MeasureText(t, 10) - 8, y, 10, { 140, 200, 255, 255 }); }
+    }
+    if (pl.shield > 0) DrawRectangle(10, 6, (int)(120 * std::min(1.0f, pl.shield / (pl.st.MaxHp() * 0.12f))), 2, { 150, 200, 255, 255 });   // Arcane Ward
     if (banner > 0) {
         unsigned char a = (unsigned char)(255 * std::min(1.0f, banner));
         const char* t1 = TextFormat("DEPTH %d", depth);
@@ -217,7 +229,21 @@ void Game::DrawCharPanel() {
         DrawLineEx({ tx, y + 5 }, { x + w, y + 5 }, 1, goldDim);
     };
     // ---- header
-    DrawText("CHARACTER", CP_X + 14, CP_Y + 10, 20, { 255, 228, 160, 255 });
+    {                                                             // tabs: CHARACTER [C]  GEAR [I]  SKILLS [K]
+        const char* tn[3] = { "CHARACTER", "GEAR", "SKILLS" };
+        std::string tk[3]; for (int i = 0; i < 3; ++i) { tk[i] = KName(ctl::A_CHAR + i); if (tk[i].size() > 1) tk[i] = tk[i].substr(0, 1); }
+        const Vector2 mm = VMouse();
+        for (int i = 0; i < 3; ++i) {
+            const Rectangle r = TabRect(i);
+            const bool on = panelTab == i, hv = CheckCollisionPointRec(mm, r);
+            DrawRectangleRounded(r, 0.3f, 6, on ? Color{ 92, 70, 36, 255 } : hv ? Color{ 50, 46, 52, 255 } : Color{ 34, 32, 40, 255 });
+            DrawRectangleRoundedLinesEx(r, 0.3f, 6, 1, on ? gold : goldDim);
+            KeyCap(r.x + 3, r.y + 2.5f, tk[i].c_str(), on);
+            DrawText(tn[i], (int)r.x + 20, (int)r.y + 5, 10, on ? Color{ 255, 228, 160, 255 } : mute);
+            const bool dot = (i == 1 && newGearT > 0) || (i == 2 && pl.skillPoints > 0 && !on);
+            if (dot && !on) DrawCircleV({ r.x + r.width - 4, r.y + 3 }, 2.5f + pulse, { 255, 210, 90, 255 });
+        }
+    }
     DrawLineEx({ (float)CP_X + 10, (float)CP_Y + 34 }, { (float)CP_X + CP_W - 10, (float)CP_Y + 34 }, 1, goldDim);
     DrawPoly({ CP_X + CP_W / 2.0f, (float)CP_Y + 34 }, 4, 3.5f, 0, gold);
     {
@@ -234,6 +260,22 @@ void Game::DrawCharPanel() {
         };
         Badge(pl.skillPoints == 1 ? "SKILL POINT" : "SKILL POINTS", pl.skillPoints, { 140, 200, 255, 255 }, pl.skillPoints > 0);
         Badge(pl.attrPoints == 1 ? "ATTRIBUTE POINT" : "ATTRIBUTE POINTS", pl.attrPoints, { 255, 220, 110, 255 }, pl.attrPoints > 0);
+    }
+    if (panelTab != 0) {
+        if (panelTab == 1) DrawGearTab(); else DrawSkillTab();
+        float fx = CP_X + 14, fy = CP_Y + CP_H - 19;
+        auto Hint = [&](const char* k, const char* t) {
+            float w = (float)MeasureText(k, 10) + 8;
+            DrawRectangleRounded({ fx, fy - 1, w, 12 }, 0.3f, 4, { 40, 38, 46, 255 });
+            DrawText(k, (int)fx + 4, (int)fy, 10, { 230, 200, 130, 255 });
+            fx += w + 4;
+            DrawText(t, (int)fx, (int)fy, 10, mute);
+            fx += MeasureText(t, 10) + 14;
+        };
+        if (panelTab == 1) { Hint("DOUBLE / RIGHT-CLICK", "equip / take off"); Hint("X", "salvage"); }
+        else { Hint("CLICK / ENTER", "learn"); Hint("ARROWS", "select"); }
+        Hint("TAB", "next tab"); Hint("ESC", "close");
+        return;
     }
     const rpg::Stats& st = pl.st;
     // ---- hero card (left column)
@@ -266,9 +308,9 @@ void Game::DrawCharPanel() {
         { pl.swordTier ? "Golemheart Blade" : "Sword hit", TextFormat("%d  (3rd hit %d)%s", (int)std::lround(12 * st.MeleeMult() * WeaponMult() * (pl.swordTier ? 1.35f : 1.0f)), (int)std::lround(18 * st.MeleeMult() * WeaponMult() * (pl.swordTier ? 1.35f : 1.0f)), pl.swordTier ? " +burn" : "") },
         { pl.fireArrowCap ? "Fire arrow" : "Arrow", TextFormat("%d  (full draw %d)%s", (int)std::lround(9 * st.RangedMult() * WeaponMult() * (pl.fireArrowCap ? 1.15f : 1.0f)), (int)std::lround(22.5f * st.RangedMult() * WeaponMult() * (pl.fireArrowCap ? 1.15f : 1.0f)), pl.fireArrowCap ? TextFormat(" +burn  %d/%d", pl.fireArrows, pl.fireArrowCap) : "") },
         { "Spell power", TextFormat("x%.2f", st.SpellMult()) },
-        { "Crit chance", TextFormat("%.1f%%  (x1.75)", st.CritChance() * 100) },
+        { "Crit chance", TextFormat("%.1f%%  (x%.2f)", st.CritChance() * 100, st.CritMult()) },
         { "Run speed", TextFormat("%d", (int)st.MoveSpeed()) },
-        { "Roll cooldown", TextFormat("%.2f s", st.RollCooldown()) },
+        { "Armor", TextFormat("%d  (-%d%% damage)", (int)std::lround(st.b.armor), (int)std::lround(100 * st.Reduction(depth))) },
     };
     for (int i = 0; i < 6; ++i) {
         float y = CP_Y + 170.0f + i * 13;
@@ -287,11 +329,11 @@ void Game::DrawCharPanel() {
     // ---- attribute cards
     struct Attr { const char* name; int val; std::string now, plus; Color col; };
     const Attr at[5] = {
-        { "STRENGTH",  st.str,  TextFormat("Sword damage x%.2f", st.MeleeMult()), "+2% sword damage", { 235, 110, 90, 255 } },
-        { "DEXTERITY", st.dex,  TextFormat("Bow x%.2f   Crit %.1f%%", st.RangedMult(), st.CritChance() * 100), "+2% bow  +0.5% crit", { 120, 220, 120, 255 } },
-        { "INTELLECT", st.intl, TextFormat("Mana %d  Regen %.2f/s  Spells x%.2f", (int)st.MaxMana(), st.ManaRegen(), st.SpellMult()), "+3 mana  +0.25/s  +3% spells", { 120, 170, 255, 255 } },
-        { "VITALITY",  st.vit,  TextFormat("Max HP %d   Regen %.1f/s", (int)st.MaxHp(), st.HpRegen()), "+10 max HP  +0.2 HP/s", { 255, 140, 160, 255 } },
-        { "AGILITY",   st.agi,  TextFormat("Speed %d   Stamina %d   Regen %.1f/s", (int)st.MoveSpeed(), (int)st.MaxStamina(), st.StaminaRegen()), "+1% speed  +2 stamina  +0.6/s", { 255, 205, 100, 255 } },
+        { "STRENGTH",  st.S(),  TextFormat("Sword damage x%.2f", st.MeleeMult()), "+2% sword damage", { 235, 110, 90, 255 } },
+        { "DEXTERITY", st.D(),  TextFormat("Bow x%.2f   Crit %.1f%%", st.RangedMult(), st.CritChance() * 100), "+2% bow  +0.5% crit", { 120, 220, 120, 255 } },
+        { "INTELLECT", st.I(), TextFormat("Mana %d  Regen %.2f/s  Spells x%.2f", (int)st.MaxMana(), st.ManaRegen(), st.SpellMult()), "+3 mana  +0.25/s  +3% spells", { 120, 170, 255, 255 } },
+        { "VITALITY",  st.V(),  TextFormat("Max HP %d   Regen %.1f/s", (int)st.MaxHp(), st.HpRegen()), "+10 max HP  +0.2 HP/s", { 255, 140, 160, 255 } },
+        { "AGILITY",   st.A(),  TextFormat("Speed %d   Stamina %d   Regen %.1f/s", (int)st.MoveSpeed(), (int)st.MaxStamina(), st.StaminaRegen()), "+1% speed  +2 stamina  +0.6/s", { 255, 205, 100, 255 } },
     };
     const bool canA = pl.attrPoints > 0;
     for (int i = 0; i < 5; ++i) {
@@ -307,6 +349,8 @@ void Game::DrawCharPanel() {
         DrawAttrIcon(i, r.x + 14, r.y + 26, c);
         DrawText(at[i].name, (int)r.x + 28, (int)r.y + 4, 10, c);
         DrawText(TextFormat("%d", at[i].val), (int)r.x + 28, (int)r.y + 16, 20, text);
+        { const int gb[5] = { st.b.str, st.b.dex, st.b.intl, st.b.vit, st.b.agi };
+          if (gb[i] > 0) DrawText(TextFormat("+%d", gb[i]), (int)r.x + 28 + MeasureText(TextFormat("%d", at[i].val), 20) + 3, (int)r.y + 17, 10, { 130, 235, 140, 255 }); }
         DrawRectangle((int)r.x + 52, (int)r.y + 29, 40, 3, { 20, 18, 26, 255 });
         DrawRectangle((int)r.x + 52, (int)r.y + 29, (int)(40 * std::min(1.0f, at[i].val / 30.0f)), 3, c);
         DrawText(at[i].now.c_str(), (int)r.x + 112, (int)r.y + 7, 10, text);
@@ -334,14 +378,14 @@ void Game::DrawCharPanel() {
         if (known) DrawRectangleGradientV((int)r.x, (int)r.y, (int)r.width, (int)r.height, { d.col.r, d.col.g, d.col.b, (unsigned char)(hov ? 50 : 28) }, { 0, 0, 0, 0 });
         DrawRectangleLinesEx(r, 1, known ? (hov ? d.col : Color{ (unsigned char)(d.col.r / 2), (unsigned char)(d.col.g / 2), (unsigned char)(d.col.b / 2), 255 }) : Color{ 60, 58, 66, 255 });
         if (panelFlash[5 + k] > 0) DrawRectangleRec(r, { 255, 255, 255, (unsigned char)(160 * panelFlash[5 + k] / 0.35f) });
-        KeyCap(r.x + 3, r.y + 3, TextFormat("%d", k + 1), true);       // the key that casts it
+        { std::string kn = KName(ctl::A_SPELL1 + k); KeyCap(r.x + 3, r.y + 3, kn.size() == 1 ? kn.c_str() : TextFormat("%d", k + 1), true); }   // the key that casts it
         if (known) {
             DrawSpellIcon(i, r.x + 12, r.y + 26, d.col, true);
             DrawText(shortName[i], (int)r.x + 25, (int)r.y + 4, 10, d.col);
             for (int k = 0; k < SPELL_MAX_RANK; ++k)
                 DrawRectangle((int)r.x + 25 + k * 7, (int)r.y + 17, 5, 4, k < pl.spellRank[i] ? d.col : Color{ 60, 58, 66, 255 });
             if (capped && canS) DrawText(TextFormat("next: Lv %d", nextLv), (int)r.x + 25, (int)r.y + 25, 10, { 200, 140, 120, 255 });
-            else DrawText(TextFormat("%d mana", (int)SpellCost(i, pl.spellRank[i])), (int)r.x + 25, (int)r.y + 25, 10, { 140, 180, 255, 255 });
+            else DrawText(TextFormat("%d mana", (int)ManaCost(i)), (int)r.x + 25, (int)r.y + 25, 10, { 140, 180, 255, 255 });
             if (up) { Vector2 pc = { r.x + r.width - 8, r.y + 8 }; DrawCircleV(pc, 5 + pulse, { 60, 110, 170, 230 }); DrawRectangle((int)pc.x - 3, (int)pc.y - 1, 6, 2, WHITE); DrawRectangle((int)pc.x - 1, (int)pc.y - 3, 2, 6, WHITE); }
         } else {                                                  // locked: padlock + hint
             float lx = r.x + 12, ly = r.y + 26;
@@ -364,7 +408,34 @@ void Game::DrawCharPanel() {
     Hint("1-5", "spend attribute");
     Hint("6-9 / CLICK", "rank up spell");
     Hint("DRAG", "swap spell keys");
-    Hint("C", "close");
+    Hint("TAB", "gear / skills");
+}
+
+void Game::DrawCredits() {                                      // title screen: K shows the full credits (mirrors CREDITS.md)
+    DrawRectangle(VW / 2 - 290, 132, 580, VH - 138, { 0, 0, 0, 150 });
+    const char* t[] = {
+        "CREDITS",
+        "3D models",
+        "Hero, goblins, lizard men: Quaternius base characters, outfits, animations (CC0)",
+        "Wolf: Quaternius, Ultimate Animated Animal Pack (CC0)",
+        "Hawk: \"Hawk Lp Rigged\" by Sherkiz, via Poly Pizza (CC BY 4.0)",
+        "creativecommons.org/licenses/by/4.0  -  animations re-baked, extra poses added in code",
+        "All other models, terrain and textures are generated in code.",
+        "Sound effects (CC0)",
+        "Kenney (kenney.nl): RPG Audio, Impact Sounds, Interface Sounds",
+        "OpenGameArt.org CC0 packs (rubberduck, StarNinjas and others, see CREDITS.md)",
+        "Music (CC0, OpenGameArt.org)",
+        "RandomMind: The Bard's Tale, Rising Moon     HaelDB: Lost in the Meadows",
+        "cynicmusic: Another August, Dark Forest Theme, Battle Theme A",
+        "ESC / ENTER  back" };
+    const int n = (int)(sizeof(t) / sizeof(t[0]));
+    int y = 138;
+    for (int i = 0; i < n; ++i) {
+        const bool head = i == 0 || i == 1 || i == 7 || i == 10, last = i == n - 1;
+        if ((head && i > 0) || last) y += 6;                       // gap before each section
+        DrawText(t[i], VW / 2 - MeasureText(t[i], 10) / 2, y, 10, head ? Color{ 255, 220, 140, 255 } : last ? Color{ 255, 220, 80, 255 } : Color{ 225, 225, 225, 255 });
+        y += 13;
+    }
 }
 
 void Game::DrawOverlay() {
@@ -386,17 +457,19 @@ void Game::DrawOverlay() {
         DrawRectangle(0, 0, VW, VH, { 0, 0, 0, 110 });
         DrawText("HOLLOWROOT", VW / 2 - MeasureText("HOLLOWROOT", 40) / 2, 70, 40, { 255, 230, 160, 255 });
         DrawText("prototype M0", VW / 2 - MeasureText("prototype M0", 10) / 2, 116, 10, LIGHTGRAY);
-        const char* lines[] = { "A/D move    SPACE jump (grab ledges while falling, SPACE to pull up)", "Q / Left mouse  sword combo    W / Right mouse  bow (hold to charge)",
-                                "1-4 spells   E/SHIFT roll (hold SHIFT: sprint)   TAB target   C character   F11 full screen", "", "Press ENTER to descend      L  load game      O  sound",
-                                "debug:  F9  start in the Crystal Caves  (in game: F9 skips to the next region)" };
-        if (titleOpts) DrawVolumeMenu(170);
-        else for (int i = 0; i < 6; ++i)
-            DrawText(lines[i], VW / 2 - MeasureText(lines[i], 10) / 2, 170 + i * 18, 10, i == 4 ? Color{ 255, 220, 80, 255 } : i == 5 ? Color{ 150, 150, 160, 255 } : WHITE);
-        {
-            const char* c0 = "Cave spider: \"Alien Bug Animated\" by CDmir (CC0)";
-            DrawText(c0, VW / 2 - MeasureText(c0, 10) / 2, VH - 43, 10, { 200, 200, 200, 200 });
-        }
-        {   // third-party art credits (CC-BY requires attribution; CC0 credited as thanks)
+        using namespace ctl;
+        auto Two = [](int a) { std::string s = CodeName(bind[a][0]); if (bind[a][1]) s += " / " + CodeName(bind[a][1]); return s; };
+        const std::string l0 = KName(A_LEFT) + " / " + KName(A_RIGHT) + "  move     " + Two(A_JUMP) + "  jump (grab ledges while falling, jump again to pull up)";
+        const std::string l1 = Two(A_ATTACK) + "  sword combo     " + Two(A_BOW) + "  bow (hold to charge)";
+        const std::string l2 = KName(A_SPELL1) + "-" + KName(A_SPELL4) + " spells    " + Two(A_ROLL) + "  roll    hold " + KName(A_SPRINT) + "  sprint    " + KName(A_TARGET) + "  target    " + KName(A_CHAR) + "  character";
+        const std::string lines[6] = { l0, l1, l2, "", "Press ENTER to descend      L  load game      O  settings      C  controls      K  credits", "" };
+        if (ctlOpen) DrawControls();
+        else if (titleOpts) DrawVolumeMenu(170);
+        else if (titleCredits) DrawCredits();
+        else {
+            for (int i = 0; i < 5; ++i)
+                DrawText(lines[i].c_str(), VW / 2 - MeasureText(lines[i].c_str(), 10) / 2, 170 + i * 18, 10, i == 4 ? Color{ 255, 220, 80, 255 } : WHITE);
+            // third-party models still in the game (CC BY requires attribution; CC0 credited as thanks). Full list: K / CREDITS.md
             const char* c1 = "Hero & wolf models: Quaternius (CC0)";
             const char* c2 = "Hawk model: \"Hawk Lp Rigged\" by Sherkiz, via Poly Pizza (CC BY 4.0)";
             DrawText(c1, VW / 2 - MeasureText(c1, 10) / 2, VH - 30, 10, { 200, 200, 200, 200 });
@@ -414,8 +487,9 @@ void Game::DrawOverlay() {
         DrawHud();
         DrawRectangle(0, 0, VW, VH, { 0, 0, 0, 140 });
         DrawText("PAUSED", VW / 2 - MeasureText("PAUSED", 30) / 2, 140, 30, WHITE);
-        DrawText("ESC resume    Q quit to title", VW / 2 - MeasureText("ESC resume    Q quit to title", 10) / 2, 180, 10, LIGHTGRAY);
+        DrawText("ESC resume    C controls    Q quit to title", VW / 2 - MeasureText("ESC resume    C controls    Q quit to title", 10) / 2, 180, 10, LIGHTGRAY);
         DrawVolumeMenu(204);
+        if (ctlOpen) DrawControls();
         break;
     case State::Dead:
         DrawRectangle(0, 0, VW, VH, { 40, 0, 0, 170 });

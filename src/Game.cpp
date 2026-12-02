@@ -19,6 +19,23 @@ void Game::Init() {
     cam = { lvl.start.x + 200, lvl.PixelH() - VH / 2.0f };
 }
 
+void Game::NewGame() {                                           // a new game from the title: level 1, no spells, no skills, no campfire
+    pl = Player{};
+    restDepth = 0; wakeDepth = 0; lostXp = 0; lockUid = -1;
+    StartRun();
+}
+
+// self-test: a hero who got far, quit to the title and pressed ENTER starts over at level 1, depth 1
+bool Game::TestNewGame() {
+    StartRun();
+    pl.level = 9; pl.xp = 50; pl.st.str = 14; pl.spellRank[SP_FIRE] = 3; pl.tree[skills::BL_EDGE] = 2; pl.skillPoints = 3; pl.attrPoints = 2;
+    restDepth = 5; EnterDepth(5);
+    state = State::Title;
+    NewGame();
+    return pl.level == 1 && pl.xp == 0 && pl.st.str == 5 && pl.spellRank[SP_FIRE] == 0 && pl.tree[skills::BL_EDGE] == 0 &&
+           pl.skillPoints == 0 && pl.attrPoints == 0 && depth == 1 && restDepth == 0 && state == State::Playing && pl.hp == pl.st.MaxHp();
+}
+
 void Game::StartRun() {
     debugBoosted = false;
     runSeed = (uint32_t)rng.Int(1, 1 << 30);
@@ -32,6 +49,8 @@ void Game::StartRun() {
         pl.spellRank[i] = previous.spellRank[i];
         pl.slot[i] = previous.slot[i];
     }
+    for (int i = 0; i < skills::NSKILL; ++i) pl.tree[i] = previous.tree[i];   // the skill tree stays; gear was this run's
+    RecalcBonus();
     pl.hp = pl.st.MaxHp();
     pl.stamina = pl.st.MaxStamina(); pl.exhaustT = 0; pl.hanging = false;
     pl.mana = pl.st.MaxMana();
@@ -140,7 +159,7 @@ void Game::EnterDepth(int d) {
     depth = d;
     lvl = world::Generate(runSeed + (uint32_t)d * 101u, d);
     threat = rpg::Threat(depth, pl.level);
-    enemies.clear(); arrows.clear(); rocks.clear(); orbs.clear(); parts.clear(); texts.clear(); bolts.clear(); scrolls.clear(); fx.clear();
+    enemies.clear(); arrows.clear(); rocks.clear(); orbs.clear(); parts.clear(); texts.clear(); bolts.clear(); scrolls.clear(); fx.clear(); loot.clear(); pl.heartUsed = false;
     waveDone.assign(lvl.spawns.size(), false);
     pl.box.x = lvl.start.x - pl.box.w / 2;
     pl.box.y = lvl.start.y - pl.box.h;
@@ -171,10 +190,14 @@ void Game::Update(float dt) {
     case State::Title:
         cam.x += 40 * dt;
         if (cam.x > lvl.PixelW() - VW) cam.x = VW / 2.0f;
+        if (ctlOpen) { UpdateControls(dt); return; }
+        if (!titleOpts && !titleCredits && IsKeyPressed(KEY_C)) { OpenControls(); return; }
         if (IsKeyPressed(KEY_O)) { titleOpts = !titleOpts; SfxUi(titleOpts ? "ui_open" : "ui_back", 0.6f); }
-        if (titleOpts) { UpdateVolumeMenu(); if (IsKeyPressed(KEY_ESCAPE) || IsKeyPressed(KEY_ENTER)) { titleOpts = false; SfxUi("ui_back", 0.6f); } return; }
+        if (!titleOpts && IsKeyPressed(KEY_K)) { titleCredits = !titleCredits; SfxUi(titleCredits ? "ui_open" : "ui_back", 0.6f); }
+        if (titleCredits) { if (IsKeyPressed(KEY_ESCAPE) || IsKeyPressed(KEY_ENTER)) { titleCredits = false; SfxUi("ui_back", 0.6f); } return; }
+        if (titleOpts) { UpdateVolumeMenu(); if (IsKeyPressed(KEY_ESCAPE) || (IsKeyPressed(KEY_ENTER) && !IsKeyDown(KEY_LEFT_ALT) && !IsKeyDown(KEY_RIGHT_ALT))) { titleOpts = false; SfxUi("ui_back", 0.6f); } return; }
         if (IsKeyPressed(KEY_F9)) { DebugJumpRegion(); return; }     // debug: start a run in the Crystal Caves
-        if (IsKeyPressed(KEY_ENTER) && !IsKeyDown(KEY_LEFT_ALT) && !IsKeyDown(KEY_RIGHT_ALT)) StartRun();
+        if (IsKeyPressed(KEY_ENTER) && !IsKeyDown(KEY_LEFT_ALT) && !IsKeyDown(KEY_RIGHT_ALT)) NewGame();
         else if (IsKeyPressed(KEY_L)) OpenSlots(false);
         else if (IsKeyPressed(KEY_ESCAPE)) wantQuit = true;
         return;
@@ -182,12 +205,23 @@ void Game::Update(float dt) {
         UpdateSlots(dt);
         return;
     case State::Paused:
-        if (IsKeyPressed(KEY_ESCAPE) || IsKeyPressed(KEY_P)) { state = State::Playing; SfxUi("ui_back", 0.6f); }
+        if (ctlOpen) { UpdateControls(dt); return; }
+        if (IsKeyPressed(KEY_C)) { OpenControls(); return; }
+        if (IsKeyPressed(KEY_ESCAPE) || ctl::Pressed(ctl::A_PAUSE)) { state = State::Playing; SfxUi("ui_back", 0.6f); }
         if (IsKeyPressed(KEY_Q)) { state = State::Title; }
         UpdateVolumeMenu();
         return;
     case State::CharPanel: {
-        if (IsKeyPressed(KEY_C) || IsKeyPressed(KEY_ESCAPE) || IsKeyPressed(KEY_TAB)) state = State::Playing;
+        {                                                          // tabs: C / I / K pick (or close when already there), Tab cycles, Esc closes
+            int want = -1;
+            for (int i = 0; i < 3; ++i) if (ctl::Pressed(ctl::A_CHAR + i)) want = i;
+            if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) for (int i = 0; i < 3; ++i) if (CheckCollisionPointRec(VMouse(), TabRect(i))) want = i;
+            if (IsKeyPressed(KEY_TAB)) want = (panelTab + 1) % 3;
+            if (IsKeyPressed(KEY_ESCAPE) || (want >= 0 && want == panelTab && !IsKeyPressed(KEY_TAB) && !IsMouseButtonPressed(MOUSE_BUTTON_LEFT))) { state = State::Playing; SfxUi("ui_back", 0.5f); panelDrag = -1; return; }
+            if (want >= 0 && want != panelTab) { panelTab = want; SfxUi("ui_move", 0.6f); if (want == 1) newGearT = 0; return; }
+        }
+        if (panelTab == 1) { UpdateGearTab(); return; }
+        if (panelTab == 2) { UpdateSkillTab(); return; }
         int* attr[5] = { &pl.st.str, &pl.st.dex, &pl.st.intl, &pl.st.vit, &pl.st.agi };
         for (float& f : panelFlash) f = std::max(0.0f, f - dt);
         Vector2 m = VMouse();
@@ -237,20 +271,24 @@ void Game::Update(float dt) {
         break;
     }
 
-    if (IsKeyPressed(KEY_ESCAPE) || IsKeyPressed(KEY_P)) { state = State::Paused; SfxUi("ui_open", 0.5f); return; }
-    if (IsKeyPressed(KEY_C)) { state = State::CharPanel; SfxUi("ui_open", 0.7f); return; }
-    if (IsKeyPressed(KEY_TAB)) CycleTarget();
+    if (IsKeyPressed(KEY_ESCAPE) || ctl::Pressed(ctl::A_PAUSE)) { state = State::Paused; SfxUi("ui_open", 0.5f); return; }
+    if (ctl::Pressed(ctl::A_CHAR) || ctl::Pressed(ctl::A_GEAR) || ctl::Pressed(ctl::A_SKILLS)) {
+        panelTab = ctl::Pressed(ctl::A_GEAR) ? 1 : ctl::Pressed(ctl::A_SKILLS) ? 2 : 0;
+        if (panelTab == 1) newGearT = 0;
+        state = State::CharPanel; SfxUi("ui_open", 0.7f); return;
+    }
+    if (ctl::Pressed(ctl::A_TARGET)) CycleTarget();
     if (const float lk = LowHp(); lk > 0) {                              // heartbeat: faster and louder as HP falls
         heartPeriod = 60.0f / (70.0f + 70.0f * lk);
         heartT += dt;
         if (heartT >= heartPeriod) { heartT = std::fmod(heartT, heartPeriod); SfxUi("heartbeat", 0.3f + 0.5f * lk); }
     } else heartT = heartPeriod = 0;
-    if (IsKeyPressed(KEY_X) && pl.fireArrowCap > 0) {                   // fire arrows on / off
+    if (ctl::Pressed(ctl::A_FIRE) && pl.fireArrowCap > 0) {                   // fire arrows on / off
         pl.fireOn = !pl.fireOn; SfxUi("ui_open", 0.5f);
         Text({ Center(pl.box).x, pl.box.y - 14 }, pl.fireOn ? "fire arrows" : "plain arrows", pl.fireOn ? Color{ 255, 140, 50, 255 } : Color{ 220, 220, 220, 255 });
     }
-    if (IsKeyPressed(KEY_F) && NearRemains()) { SearchRemains(); }
-    else if (IsKeyPressed(KEY_F) && NearCampfire()) {                 // rest at the campfire: full recovery, then pick a save slot
+    if (ctl::Pressed(ctl::A_INTERACT) && NearRemains()) { SearchRemains(); }
+    else if (ctl::Pressed(ctl::A_INTERACT) && NearCampfire()) {                 // rest at the campfire: full recovery, then pick a save slot
         pl.hp = pl.st.MaxHp(); pl.mana = pl.st.MaxMana(); pl.stamina = pl.st.MaxStamina(); pl.exhaustT = 0;
         pl.fireArrows = pl.fireArrowCap;                                  // the quiver is refilled by the fire
         restDepth = depth;                                                // a death now resumes here
@@ -270,6 +308,7 @@ void Game::Update(float dt) {
     UpdateProjectiles(dt);
     UpdateSpells(dt);
     UpdateClimbs(dt);
+    UpdateLoot(dt);
 
     for (auto& p : parts) { p.vel.y += 400 * dt; p.pos.x += p.vel.x * dt; p.pos.y += p.vel.y * dt; p.life -= dt; }
     parts.erase(std::remove_if(parts.begin(), parts.end(), [](const Particle& p) { return p.life <= 0; }), parts.end());
@@ -320,6 +359,11 @@ void Game::Update(float dt) {
         SfxUi("portal", 0.9f);
     }
 
+    if (pl.hp <= 0 && Has(items::L_OLDHEART) && !pl.heartUsed) {   // Heart of the Old Tree: once per depth
+        pl.heartUsed = true; pl.hp = pl.st.MaxHp() * 0.3f; pl.invuln = 1.2f;
+        Notice("The Heart of the Old Tree flares: you cling to life!", items::RarityColor(items::R_LEGEND));
+        Burst(Center(pl.box), { 120, 230, 110, 255 }, 40, 240); SfxUi("levelup", 0.6f, 0.7f);
+    }
     if (pl.hp <= 0) {
         lostXp = restDepth > 0 ? 0 : pl.xp / 3;   // rested at a campfire: keep all XP; otherwise lose a third of the progress to the next level
         wakeDepth = std::max(1, restDepth);
@@ -348,17 +392,21 @@ void Game::Sim(float seconds, int startDepth) {
         const int L = std::clamp(std::atoi(lv), 1, rpg::kMaxLevel);
         pl.level = L; pl.attrPoints += 3 * (L - 1);
         for (int i = 0; i < NSPELL; ++i) pl.spellRank[i] = std::clamp(L / 5, 1, SPELL_MAX_RANK);
+        pl.skillPoints = std::max(0, (L - 1) - NSPELL * (std::clamp(L / 5, 1, SPELL_MAX_RANK) - 1));
         while (pl.attrPoints > 0) { int* attr[5] = { &pl.st.str, &pl.st.dex, &pl.st.intl, &pl.st.vit, &pl.st.agi }; (*attr[build[buildK++ % 7]])++; pl.attrPoints--; }
         pl.hp = pl.st.MaxHp(); pl.mana = pl.st.MaxMana();
         restDepth = startDepth;
         if (std::getenv("SIM_WEAPONS")) DebugWeapons();
     }
+    const bool simGear = std::getenv("SIM_GEAR") != nullptr;        // keep typical gear for the depth (re-equipped after each death)
+    if (simGear) SimGear(depth);
     int curDepth = depth; float enteredAt = 0; ds[std::min(curDepth, 15)].entries++; ds[std::min(curDepth, 15)].entryLevel += pl.level;
     for (int f = 0; f < (int)(seconds * 60); ++f) {
         while (pl.attrPoints > 0) {
             int* attr[5] = { &pl.st.str, &pl.st.dex, &pl.st.intl, &pl.st.vit, &pl.st.agi };
             (*attr[build[buildK++ % 7]])++; pl.attrPoints--;
         }
+        if (pl.skillPoints > 0) BotSpendSkills();
         if (NearCampfire() && restDepth != depth) { restDepth = depth; pl.hp = pl.st.MaxHp(); pl.mana = pl.st.MaxMana(); }   // bot rests at the campfire
         const float hpBefore = pl.hp;
         if (f % 3600 == 0) {                                     // stall check: under 3 columns of progress in a minute
@@ -397,6 +445,7 @@ void Game::Sim(float seconds, int startDepth) {
             if (streak >= 3 && depth > 1) { wakeDepth = depth - 1; streak = 0; ++retreats; }
             deathLog[std::min(depth, 15)][lastCause]++;
             deaths++; StartRun();
+            if (simGear) SimGear(depth);
         }
         if (depth != curDepth) {
             if (depth > curDepth) { auto& d = ds[std::min(curDepth, 15)]; d.clears++; d.clearTime += now - enteredAt; d.exitHp += pl.hp / pl.st.MaxHp(); }
@@ -408,6 +457,8 @@ void Game::Sim(float seconds, int startDepth) {
                   pl.spellRank[0], pl.spellRank[1], pl.spellRank[2], pl.spellRank[3], statCasts[0], statCasts[1], statCasts[2], statCasts[3]);
     out += TextFormat("retreats to an easier depth after 3 deaths in a row: %d\n", retreats);
     out += TextFormat("final stats STR %d DEX %d INT %d VIT %d AGI %d  blade %d  fire arrows %d/%d\n", pl.st.str, pl.st.dex, pl.st.intl, pl.st.vit, pl.st.agi, pl.swordTier, pl.fireArrows, pl.fireArrowCap);
+    { int ng = 0, tp = 0; for (const auto& it : pl.gear) ng += !it.Empty(); for (int k = 0; k < skills::NSKILL; ++k) tp += pl.tree[k];
+      out += TextFormat("gear %d/8 equipped  armor %d (-%d%%)  melee x%.2f  ranged x%.2f  max HP %d  tree points %d  codex %d  drops %d taken %d most worn %d\n", ng, (int)pl.st.b.armor, (int)(100 * pl.st.Reduction(depth)), pl.st.MeleeMult(), pl.st.RangedMult(), (int)pl.st.MaxHp(), tp, codex, statDrops, statTaken, statMaxGear); }
     out += "depth  entries  clears  deaths  avg-clear-s  avg-entry-lvl  avg-exit-hp%\n";
     for (int d = 1; d < 16; ++d) {
         const auto& s = ds[d];
@@ -417,6 +468,12 @@ void Game::Sim(float seconds, int startDepth) {
     out += TextFormat("time per depth (s):"); for (int d = 1; d < 16; ++d) if (timeIn[d] > 0) out += TextFormat(" d%d %.0f", d, timeIn[d]);
     out += TextFormat("\ntime per screen (s): playing %.0f paused %.0f charpanel %.0f dead %.0f slots %.0f title %.0f\n", stateT[1], stateT[2], stateT[3], stateT[4], stateT[5], stateT[0]);
     if (!stalls.empty()) out += "stalls:\n" + stalls;
+    if (!stuckSpots.empty()) {                                   // the 15 spots where chasing enemies stood still longest
+        std::vector<std::pair<int, std::string>> v; for (auto& [k, n] : stuckSpots) v.push_back({ n, k });
+        std::sort(v.rbegin(), v.rend());
+        out += "enemy stuck (chasing, not moving), by situation:\n";
+        for (size_t i = 0; i < v.size() && i < 15; ++i) out += TextFormat("  %4ds  %s   %s\n", v[i].first, v[i].second.c_str(), stuckWhere[v[i].second].c_str());
+    }
     for (int d = 1; d < 16; ++d) {
         if (deathLog[d].empty() && hurtLog[d].empty()) continue;
         out += TextFormat("depth %d deaths:", d);

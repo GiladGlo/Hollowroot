@@ -52,6 +52,28 @@ void Renderer::LoadHero() {
         }
         std::vector<int> map(m.boneCount, -1);
         for (int i = 0; i < m.boneCount; ++i) map[i] = HeroBone(m.bones[i].name);
+        if (std::strcmp(file,"Male_Ranger_game.gltf")==0) {
+            heroOutfitPart=(int)heroM.size();
+            // The hood is the outfit's only mesh entirely above the shoulders.
+            for (int i=0;i<m.meshCount;++i) {
+                BoundingBox box=GetMeshBoundingBox(m.meshes[i]);
+                if (box.min.y>1.50f && box.max.y>1.80f) heroHoodMesh=i;
+            }
+        }
+        if (std::strcmp(file,"Hair_Beard_game.gltf")==0) heroHairPart=(int)heroM.size();
+        if (std::strcmp(file,"Hero_Head.gltf")==0) {
+            for (int i=0;i<m.boneCount;++i) {
+                const Matrix inv=MatrixInvert(HMat(m.bindPose[i]));
+                if (std::strcmp(m.bones[i].name,"Head")==0) {
+                    heroHeadBone=map[i];
+                    helmetBind=Mul(Tz(0,1.716f,.002f),inv);
+                }
+                if (std::strcmp(m.bones[i].name,"spine_03")==0) {
+                    heroSpineBone=map[i];
+                    bowBackBind=Mul(Mul(Rz(-32),Tz(0,1.24f,-.19f)),inv);
+                }
+            }
+        }
         heroM.push_back(m);
         heroMap.push_back(std::move(map));
     }
@@ -292,7 +314,28 @@ void Renderer::DrawHero(const Game& g) {
     const bool hurt = p.hurtFlash > 0;
     const Color tint = hurt ? Color{ 255, 150, 150, 255 } : WHITE;
     const Matrix root = HeroRoot(g);
-    for (auto& m : heroM) Part(m, root, tint);
+    const auto& helmet=p.gear[items::SL_HELM];
+    const auto& blade=p.gear[items::SL_SWORD];
+    const auto& bowItem=p.gear[items::SL_BOW];
+    const int swordMesh=blade.Empty()?PM_SWORD:PM_SWORD_0+blade.ArtTier();
+    const int bowMesh=bowItem.Empty()?PM_BOW:PM_BOW_0+bowItem.ArtTier();
+    const float bowSize=bowItem.Empty()?1.f:.90f+.10f*bowItem.ArtTier();
+    const bool wearingHelmet=!helmet.Empty() && heroHeadBone>=0;
+    for (int i=0;i<(int)heroM.size();++i) {
+        if (wearingHelmet && i==heroHairPart) continue;
+        if (wearingHelmet && i==heroOutfitPart && heroHoodMesh>=0) {
+            // Borrow each mesh and its material assignment from the animated outfit.
+            Model part=heroM[i];
+            part.meshCount=1;
+            for (int j=0;j<heroM[i].meshCount;++j) if (j!=heroHoodMesh) {
+                part.meshes=heroM[i].meshes+j;
+                part.meshMaterial=heroM[i].meshMaterial+j;
+                Part(part,root,tint);
+            }
+        } else Part(heroM[i],root,tint);
+    }
+    if (wearingHelmet)
+        Part(pm[PM_HELM_0+helmet.ArtTier()],Mul(helmetBind,Mul(HMat(hPose[heroHeadBone]),root)),tint);
 
     // ---- weapons, attached to the hand bones (old procedural meshes; model space is ~1/HERO_SCALE larger)
     auto BoneW = [&](const char* n) { int b = HeroBone(n); return b >= 0 ? MatrixMultiply(HMat(hPose[b]), root) : root; };
@@ -304,9 +347,10 @@ void Renderer::DrawHero(const Game& g) {
     if (bowOn || p.hanging || p.pullT > 0) sword = MatrixMultiply(MatrixMultiply(MatrixMultiply(MatrixScale(ws, ws, ws), MatrixRotateZ(-150 * DEG2RAD)), MatrixTranslate(0.17f, 0.02f, -0.1f)), BoneW("pelvis"));
     else sword = MatrixMultiply(MatrixMultiply(MatrixMultiply(MatrixScale(ws, ws, ws), MatrixRotateX(-90 * DEG2RAD)), MatrixTranslate(0.0f, 0.09f, 0.02f)), handR);
     const bool flame = p.swordTier > 0;
-    Part(pm[PM_SWORD], sword, flame ? Mix(tint, Color{ 255, 150, 70, 255 }, 0.55f) : tint, attacking && !hurt ? 1.15f : flame ? 0.55f : 0);
+    Part(pm[swordMesh], sword, flame ? Mix(tint, Color{ 255, 150, 70, 255 }, 0.55f) : tint, shadowPass ? 0 : attacking && !hurt ? 1.15f : flame ? 0.55f : 0);
+    const float tipY=blade.Empty()?-.83f:-.72f-.10f*blade.ArtTier();
     if (flame && !shadowPass) {                                       // Golemheart Blade: flames licking along the blade
-        const Vector3 h0 = Vector3Transform({ 0, -0.38f, 0 }, sword), t0 = Vector3Transform({ 0, -0.95f, 0 }, sword);
+        const Vector3 h0 = Vector3Transform({ 0, -.17f, 0 }, sword), t0 = Vector3Transform({ 0, tipY, 0 }, sword);
         const int n = 1 + (int)(frameDt * (attacking ? 90 : 40));
         for (int i = 0; i < n; ++i)
             SpawnFlame(Vector3Lerp(h0, t0, FR(0.0f, 1.0f)), { FR(-0.15f, 0.15f), FR(0.5f, 1.1f), FR(-0.1f, 0.1f) }, FR(0.16f, 0.3f), FR(0.12f, 0.2f), 0);
@@ -316,7 +360,7 @@ void Renderer::DrawHero(const Game& g) {
 
     // sword trail (FX pass): a fading ribbon through the last blade positions
     if (!shadowPass) {
-        Vector3 hilt = Vector3Transform({ 0, -0.35f, 0 }, sword), tip = Vector3Transform({ 0, -0.95f, 0 }, sword);
+        Vector3 hilt = Vector3Transform({ 0, -.15f, 0 }, sword), tip = Vector3Transform({ 0, tipY, 0 }, sword);
         if (!attacking) heroTrail.clear();
         else {
             heroTrail.push_back({ hilt, tip });
@@ -331,15 +375,22 @@ void Renderer::DrawHero(const Game& g) {
         }
     }
 
+    if (!bowOn && !bowItem.Empty() && heroSpineBone>=0) {
+        const float size=ws*1.45f*bowSize;
+        Matrix back=Mul(MatrixScale(size,size,size),Mul(bowBackBind,Mul(HMat(hPose[heroSpineBone]),root)));
+        Part(pm[bowMesh],back,tint);
+        Part(cube,Mul(Mul(MatrixScale(.006f,.84f,.006f),Tz(-.09f,0,0)),back),tint);
+    }
+
     // ---- bow in the left hand, string to the right hand while drawing
     if (bowOn) {
         const float bt = BOW_ANIM - p.bowAnim;
         float pull = p.drawing ? std::min(1.0f, p.drawHold / BOW_DRAW) : 0;
-        const float bs = ws * 1.45f;
+        const float bs = ws * 1.45f * bowSize;
         const Vector3 X = heroAimM, Y = { 0, heroAimM.z, -heroAimM.y }, Z = Vector3CrossProduct(X, Y);
         const Matrix basis = { X.x, Y.x, Z.x, heroGripM.x,  X.y, Y.y, Z.y, heroGripM.y,  X.z, Y.z, Z.z, heroGripM.z,  0, 0, 0, 1 };
         Matrix bm = MatrixMultiply(MatrixMultiply(MatrixScale(bs * (1 + 0.6f * pull), bs, bs), basis), root);
-        Part(pm[PM_BOW], bm, tint);
+        Part(pm[bowMesh], bm, tint);
         Vector3 tipA = Vector3Transform({ -0.09f, 0.42f, 0 }, bm), tipB = Vector3Transform({ -0.09f, -0.42f, 0 }, bm);
         Vector3 hand = Vector3Transform(heroNockM, root);
         Vector3 mid = Vector3Lerp(tipA, tipB, 0.5f);

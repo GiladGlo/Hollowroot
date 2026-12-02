@@ -12,5 +12,5 @@ for f in rcore rshapes rtextures rtext rmodels utils raudio rglfw; do
   o="$OUT/obj/$f.o"; [ -f "$o" ] || gcc -c $CFLAGS -w "$RL/$f.c" -o "$o" &
 done
 wait
-g++ -std=c++20 -O1 -w -I"$RL" -I"$INC" "$ROOT"/src/*.cpp "$OUT"/obj/*.o /usr/lib/x86_64-linux-gnu/libGL.so.1 -lX11 -lm -lpthread -ldl -o "$OUT/Hollowroot"
+g++ -std=c++20 -O1 -w -I"$RL" -I"$RL/external/glfw/include" -I"$INC" "$ROOT"/src/*.cpp "$OUT"/obj/*.o /usr/lib/x86_64-linux-gnu/libGL.so.1 -lX11 -lm -lpthread -ldl -o "$OUT/Hollowroot"
 echo "LINUX BUILD OK"

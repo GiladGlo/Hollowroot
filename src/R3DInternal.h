@@ -348,7 +348,7 @@ inline void LeafClump(MB& m, const Palette& pal, Vector3 at, float spread, float
     }
 }
 
-inline void Tree(TreeMB& T, const Palette& pal, Vector3 b, float h, int seed) {
+inline void Tree(TreeMB& T, const Palette& pal, Vector3 b, float h, int seed, bool distantForest=false) {
     const float kind = H(seed, 1);
     auto Lerp = [](Vector3 a, Vector3 c, float t) { return Vector3Lerp(a, c, t); };
     if (kind < 0.42f) {                                             // conifer: straight trunk + drooping needle sprays in whorls
@@ -378,6 +378,8 @@ inline void Tree(TreeMB& T, const Palette& pal, Vector3 b, float h, int seed) {
                 float ao = 0.55f + 0.45f * yr;
                 Color tint = Shade(Mix(WHITE, pal.conifer[k % 3], 0.35f), ao * (0.85f + 0.3f * H(seed, k, 13)));
                 Card(T.leaf, mid, Vector3Scale(dir, L * 0.5f), Vector3Scale(side, L * 0.5f), 5, WithA(tint, 165), nrm);
+                // Distant whorls retain every silhouette card and alternate their crossed infill.
+                if (distantForest && (k % 2 == 0)) continue;
                 Vector3 side2 = Vector3Normalize(Vector3Add(Vector3Scale(side, 0.3f), { 0, -1.0f, 0 }));     // crossed card for volume
                 Card(T.leaf, Vector3Add(mid, { 0, -0.04f * L, 0 }), Vector3Scale(dir, L * 0.45f), Vector3Scale(side2, L * 0.4f), 5, WithA(Shade(tint, 0.85f), 165), nrm);
             }
@@ -451,22 +453,24 @@ void BuildPlatformRun(MB& mb, TreeMB& tm, const Palette& pal, int xa, int xb, fl
                       const std::function<float(float, float)>& groundUnder);
 void BuildClimbTree(MB& mb, TreeMB& tm, const Palette& pal, const world::Level& L, const world::ClimbTree& t, std::vector<MB>& crumbOut);
 void BuildMushroom(MB& mb, Vector3 p, float s, int kind, int seed);
-void BuildRock(MB& mb, TreeMB& tm, const Palette& pal, Vector3 p, float s, int seed);
+void BuildRock(MB& mb, TreeMB& tm, const Palette& pal, Vector3 p, float s, int seed, bool weathered=false);
 void BuildRemains(MB& mb, Vector3 p, float dir, int seed);
 void Spike(MB& mb, Vector3 base, Vector3 dir, float len, float r, Color c, int seed);
 void BuildCaveLedge(MB& mb, float xa, float xb, float top, int seed, const std::function<float(float, float)>& groundUnder, std::vector<Renderer::CaveCrystal>& crystals);
 void CrystalCluster(std::vector<Renderer::CaveCrystal>& out, Vector3 p, float s, int seed, bool light);
-void BuildBridge(MB& mb, float xa, float xb, float top, bool cave, int seed, std::vector<Vector3>& glowsOut);
+void BuildBridge(MB& mb, float xa, float xb, float top, int region, bool cave, int seed, std::vector<Vector3>& glowsOut, bool wornDeck);
 extern const Color CAVE_ROCK, CAVE_ROCK_DARK, CAVE_MOSS;
 // Ruins Deep props (Ruins3D.cpp)
 extern const Color RUIN_STONE, RUIN_DARK, RUIN_MOSS, CRYPT_STONE;
 void RuinColumn(MB& mb, Vector3 b, float h, float r, bool broken, int seed, Color c);
+void RuinArch(MB& mb, Vector3 spring, float rx, float ry, float thick, int seed, Color c);
 void RuinWall(MB& mb, Vector3 b, float len, float h, float thick, int arches, float rotY, int seed, Color c);
 void RuinBuilding(MB& mb, Vector3 b, float w, float d, float h, int seed, Color c);
-void Cypress(MB& mb, Vector3 b, float h, int seed);
+Image GenCypressSprays();
+void Cypress(TreeMB& tree, MB& sprays, Vector3 b, float h, int seed);
 void RuinBlock(MB& mb, Vector3 p, float s, int seed, Color c);
 void RuinLedge(MB& mb, float xa, float xb, float top, int seed, const std::function<float(float, float)>& groundUnder, Color c);
-void Flagstones(MB& mb, float x0, float top, float zA, float zB, int seed);
+void RuinRoad(MB& road, MB& dressing, MB& wet, MB& leaves, const world::Level& L, int c0, int c1);
 void Sarcophagus(MB& mb, Vector3 p, float rotY, int seed);
 void Bones(MB& mb, Vector3 p, float s, int seed);
 inline float xs_seed(int x, int side) { return x * 1.37f + side * 4.1f; }
@@ -478,7 +482,7 @@ void BuildLavaSource(MB& mb, float xa, float xb, float y, int seed);
 
 // ---- model kit (sculpted parts, hero part ids, transform helpers) - used by Player3D, Hero3D, Creature3D, LevelProps3D
 
-enum PM { PM_THIGH, PM_SHIN, PM_BOOT, PM_UPPER, PM_FORE, PM_HAND, PM_TORSO, PM_SKIRT, PM_HEAD, PM_HAIR, PM_SWORD, PM_BOW, PM_QUIVER, PM_ARROW, PM_COUNT };
+enum PM { PM_THIGH, PM_SHIN, PM_BOOT, PM_UPPER, PM_FORE, PM_HAND, PM_TORSO, PM_SKIRT, PM_HEAD, PM_HAIR, PM_SWORD, PM_BOW, PM_QUIVER, PM_ARROW, PM_HELM_0, PM_HELM_1, PM_HELM_2, PM_SWORD_0, PM_SWORD_1, PM_SWORD_2, PM_BOW_0, PM_BOW_1, PM_BOW_2, PM_COUNT };
 
 inline const Color kSkin{ 232, 190, 156, 255 }, kHair{ 92, 58, 34, 255 }, kTunic{ 44, 92, 162, 255 }, kVest{ 110, 76, 48, 255 }, kPants{ 66, 54, 46, 255 },
             kBoot{ 64, 44, 32, 255 }, kGlove{ 88, 60, 40, 255 }, kBelt{ 54, 36, 26, 255 }, kSteel{ 212, 218, 228, 255 }, kGold{ 214, 176, 88, 255 };

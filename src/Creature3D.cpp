@@ -59,7 +59,7 @@ int Renderer::RigAnim(const Rig& r, const char* name) const {
     return -1;
 }
 
-void Renderer::RigPose(Rig& r, const CreatureAnim& s) {
+void Renderer::RigPose(Rig& r, const CreatureAnim& s,bool skin) {
     auto Sample = [&](int a, float t, bool loop, int b) -> Transform {
         const RigClip& A = r.clips[a];
         float f = t * A.fps;
@@ -84,7 +84,7 @@ void Renderer::RigPose(Rig& r, const CreatureAnim& s) {
         c.scale = { 1, 1, 1 };
         r.pose[b] = c;
     }
-    UpdateModelAnimation(r.m, r.scratch, 0);
+    if(skin)UpdateModelAnimation(r.m, r.scratch, 0);
 }
 
 static void SetClip(Renderer::CreatureAnim& s, int clip, bool loop, float rate, bool restart = false) {
@@ -120,7 +120,9 @@ void Renderer::UpdateCreatures(const Game& g) {
         if (e.flying) {
             if (!hawkRig.ok) continue;
             int fly = RigAnim(hawkRig, "Fly");
-            float rate = e.freezeT > 0 ? 0.0f : e.bstate == 2 ? 0.25f : e.bstate == 1 ? 1.8f : e.bstate == 3 ? 1.4f : 1.0f;
+            const bool flyingFrozen=g.state!=State::Playing||e.freezeT>0||e.rootT>0||e.stunT>0;
+            UpdateHawkMotion(e,flyingFrozen?0.0f:dt,g.time);
+            float rate = flyingFrozen ? 0.0f : e.bstate == 2 ? 0.25f : e.bstate == 1 ? 1.8f : e.bstate == 3 ? 1.4f : 1.0f;
             SetClip(s, fly, true, rate);
         } else if (e.kind == 2) {
             // Spider clips are procedural: idle, walk, rear, strike and flinch.
@@ -200,8 +202,34 @@ void Renderer::DrawWolfRig(const Game& g, const Enemy& e, CreatureAnim& s, float
     float yaw = (e.facing > 0 ? -12.0f : 192.0f) + 90.0f;        // model faces +Z
     Matrix root = MatrixMultiply(MatrixMultiply(MatrixMultiply(MatrixTranslate(0, wolfRig.base, 0), MatrixScale(sc, sc, sc)), MatrixRotateY(yaw * DEG2RAD)),
                                  MatrixTranslate(feet.x, feet.y - sink, feet.z));
+    Mesh* originalWolfMeshes=wolfRig.m.meshes;
+    if(world::Ruins(g.depth)&&!ruinsWolfMeshes.empty())wolfRig.m.meshes=ruinsWolfMeshes.data();
     RigPose(wolfRig, s);
+    if(world::Ruins(g.depth))for(auto& mesh:ruinsWolfMeshes)FixRuinsNormals(mesh);
+    std::vector<MaterialMap> savedCoat;
+    if(world::Ruins(g.depth)) {
+        // The original wolf has very dark flat material colours. Give the coat its own fur relief,
+        // preserving the separate black nose and eyes and restoring every shared material afterwards.
+        for(int i=0;i<wolfRig.m.materialCount;++i) {
+            auto& maps=wolfRig.m.materials[i].maps;
+            savedCoat.push_back(maps[MATERIAL_MAP_DIFFUSE]);savedCoat.push_back(maps[MATERIAL_MAP_NORMAL]);
+            const Color c=maps[MATERIAL_MAP_DIFFUSE].color;
+            if(c.r>25) {maps[MATERIAL_MAP_DIFFUSE].texture=ruinsEnemyTextures[5][0];maps[MATERIAL_MAP_DIFFUSE].color=i==0?Color{172,164,149,255}:Color{232,218,189,255};maps[MATERIAL_MAP_NORMAL].texture=ruinsEnemyTextures[5][1];}
+        }
+        if(!flash&&e.freezeT<=0)tint=f==2?Color{158,160,171,255}:f==1?Color{194,185,166,255}:WHITE;
+        if(!shadowPass){float d=4,fill=0.08f;SetShaderValue(lit,locSurfaceDetail,&d,SHADER_UNIFORM_FLOAT);SetShaderValue(lit,locEnemyFill,&fill,SHADER_UNIFORM_FLOAT);}
+    }
     Part(wolfRig.m, root, tint);
+    if(!savedCoat.empty()) {
+        for(int i=0;i<wolfRig.m.materialCount;++i) {wolfRig.m.materials[i].maps[MATERIAL_MAP_DIFFUSE]=savedCoat[i*2];wolfRig.m.materials[i].maps[MATERIAL_MAP_NORMAL]=savedCoat[i*2+1];}
+        if(!shadowPass){float zero=0;SetShaderValue(lit,locSurfaceDetail,&zero,SHADER_UNIFORM_FLOAT);SetShaderValue(lit,locEnemyFill,&zero,SHADER_UNIFORM_FLOAT);}
+    }
+    if(world::Ruins(g.depth)) {
+        Color coat = f==2 ? Color{149,144,156,255} : f==1 ? Color{180,175,166,255} : WHITE;
+        if(flash || e.freezeT>0) coat=tint;
+        DrawRuinsWolfCoat(root,coat);
+    }
+    wolfRig.m.meshes=originalWolfMeshes;
     if (!shadowPass && sink == 0) {
         int hb = -1;
         for (int i = 0; i < wolfRig.m.boneCount; ++i) if (std::strcmp(wolfRig.m.bones[i].name, "Head") == 0) hb = i;
@@ -209,47 +237,20 @@ void Renderer::DrawWolfRig(const Game& g, const Enemy& e, CreatureAnim& s, float
         Vector3 c = Vector3Transform({ 0, 0, 0 }, root); c.y += 0.45f * e.scale;
         if (e.elite) glows.push_back({ c, 0.9f * e.scale, { 255, 200, 60, (unsigned char)(50 + 25 * std::sin(g.time * 5)) } });
         if (f == 2) glows.push_back({ c, 0.7f * e.scale, { 160, 60, 255, 40 } });
-        if (f >= 1) glows.push_back({ head, 0.22f * e.scale, f == 2 ? Color{ 255, 50, 120, 120 } : Color{ 255, 140, 50, 100 } });   // glowing eyes
+        if (f >= 1) glows.push_back({ head, (world::Ruins(g.depth)?0.09f:0.22f) * e.scale, f == 2 ? Color{ 255, 50, 120, 120 } : Color{ 255, 140, 50, 100 } });   // glowing eyes
     }
-}
-
-void Renderer::DrawHawkRig(const Game& g, const Enemy& e, CreatureAnim& s) {
-    Vector3 c = W(e.box.x + e.box.w / 2, e.box.y + e.box.h / 2, 0.15f);
-    const bool hurt = e.hurtT > 0, frozen = e.freezeT > 0;
-    const Color tint = hurt ? Color{ 255, 150, 150, 255 } : frozen ? Color{ 170, 210, 255, 255 } : WHITE;
-    float pitch = 0, bank = 0;
-    if (e.bstate == 2) pitch = -std::atan2(-e.vel.y, std::fabs(e.vel.x) + 1) * 0.8f;        // dive: nose down
-    else if (e.bstate == 1) pitch = 0.35f;                                                    // rear up before the dive
-    else bank = 0.25f * std::sin(g.time * 1.3f + e.orbitA);                                   // lazy banking while circling
-    const float sc = hawkRig.fit;
-    RigPose(hawkRig, s);
-    // the clip flies with the body upright, so level it: rotate the tail->head axis of the current pose onto -Z (the beak
-    // direction), centred on the body; then scale, turn the beak to +X, tilt toward the camera, pitch/bank, face left/right
-    Vector3 head = hawkRig.center, tail = hawkRig.center;
-    for (int i = 0; i < hawkRig.m.boneCount; ++i) {
-        if (std::strcmp(hawkRig.m.bones[i].name, "head") == 0) head = hawkRig.pose[i].translation;
-        if (std::strcmp(hawkRig.m.bones[i].name, "spine") == 0) tail = hawkRig.pose[i].translation;
-    }
-    Vector3 axis = Vector3Subtract(head, tail), mid = Vector3Lerp(head, tail, 0.45f);
-    Quaternion level = Vector3Length(axis) > 1e-4f ? QuaternionFromVector3ToVector3(Vector3Normalize(axis), { 0, 0, -1 }) : QuaternionIdentity();
-    Matrix m = MatrixMultiply(MatrixMultiply(MatrixTranslate(-mid.x, -mid.y, -mid.z), QuaternionToMatrix(level)), MatrixScale(sc, sc, sc));
-    m = MatrixMultiply(m, MatrixRotateY(-90 * DEG2RAD));
-    m = MatrixMultiply(m, MatrixRotateX(0.35f + bank));
-    m = MatrixMultiply(m, MatrixRotateZ(pitch));
-    m = MatrixMultiply(m, MatrixRotateY(e.facing > 0 ? 0 : PI));
-    m = MatrixMultiply(m, MatrixTranslate(c.x, c.y, c.z));
-    Part(hawkRig.m, m, tint);
-    (void)g;
 }
 
 void Renderer::DrawCorpses(const Game& g) {
     for (auto& c : corpses) {
+        bridgeActorOffset=BridgeOffsetAt((c.e.box.x+c.e.box.w*0.5f)/world::TILE,levelRows-(c.e.box.y+c.e.box.h)/world::TILE,c.e.onGround,c.e.flying);
         float sink = std::max(0.0f, c.age - 1.6f) * 0.5f;            // lie still, then sink into the ground
         if (c.e.kind == 1) DrawGoblinRig(g, c.e, c.s, sink);
         else if (c.e.kind == 3) DrawLizardRig(g, c.e, c.s, sink);
         else if (c.e.kind == 2) { c.s.rate = std::max(0.0f, 3.0f - c.age * 3.0f); DrawSpider(g, c.e, c.s, sink, c.age); }
         else DrawWolfRig(g, c.e, c.s, sink);
     }
+    bridgeActorOffset={};
 }
 
 void Renderer::LoadGoblinHuman() {
@@ -283,7 +284,7 @@ void Renderer::LoadGoblinHuman() {
     goblinH.ok = true;
 }
 
-void Renderer::HumanPose(Humanoid& h, const CreatureAnim& s, float hunch) {
+void Renderer::HumanPose(Humanoid& h, const CreatureAnim& s, float hunch,int anatomyMode) {
     const int nb = (int)heroBones.size();
     auto Sample = [&](int a, float t, bool loop, std::vector<Transform>& out) {
         const HeroAnim& A = heroAnims[std::clamp(a, 0, (int)heroAnims.size() - 1)];
@@ -324,7 +325,10 @@ void Renderer::HumanPose(Humanoid& h, const CreatureAnim& s, float hunch) {
     h.world = cur;
     for (size_t m = 0; m < h.m.size(); ++m) {
         for (int i = 0; i < h.m[m].boneCount; ++i) { int a = h.map[m][i]; h.pose[m][i] = a >= 0 ? cur[a] : h.m[m].bindPose[i]; }
-        UpdateModelAnimation(h.m[m], h.scratch[m], 0);
+        if(anatomyMode==0)UpdateModelAnimation(h.m[m], h.scratch[m], 0);
+        else if(anatomyMode==1&&m==0)for(int k=3;k<h.m[m].meshCount;++k) {
+            Model garment=h.m[m];garment.meshCount=1;garment.meshes=&h.m[m].meshes[k];UpdateModelAnimation(garment,h.scratch[m],0);
+        }
     }
 }
 
@@ -337,10 +341,39 @@ void Renderer::DrawGoblinRig(const Game& g, const Enemy& e, CreatureAnim& s, flo
     Vector3 feet = W(e.box.x + e.box.w / 2, e.box.y + e.box.h);
     float yaw = (e.facing > 0 ? -18.0f : 198.0f) + 90.0f;       // the base body faces +Z; turned a little toward the camera
     Matrix root = MatrixMultiply(MatrixMultiply(MatrixScale(sc, sc, sc), MatrixRotateY(yaw * DEG2RAD)), MatrixTranslate(feet.x, feet.y - sink, feet.z));
-    HumanPose(goblinH, s, sink > 0 ? 0.0f : 0.38f);
-    for (auto& m : goblinH.m) Part(m, root, tint);
+    HumanPose(goblinH, s, sink > 0 ? 0.0f : 0.38f,world::Ruins(g.depth)?1:0);
+    const bool ruins=world::Ruins(g.depth);
+    for(size_t i=0;i<goblinH.m.size();++i) {
+        if(ruins&&i>0)continue;
+        Model& body=goblinH.m[i];std::vector<MaterialMap> saved;
+        if(ruins) {
+            for(int m=0;m<body.materialCount;++m) {
+                auto* maps=body.materials[m].maps;
+                saved.push_back(maps[MATERIAL_MAP_DIFFUSE]);saved.push_back(maps[MATERIAL_MAP_NORMAL]);
+                Color c=maps[MATERIAL_MAP_DIFFUSE].color;
+                if(c.g>c.r*1.15f && c.g>c.b*1.15f) {
+                    maps[MATERIAL_MAP_DIFFUSE].texture=ruinsEnemyTextures[1][0];maps[MATERIAL_MAP_DIFFUSE].color={117,143,87,255};maps[MATERIAL_MAP_NORMAL].texture=ruinsEnemyTextures[1][1];
+                } else if(c.r>35 && c.r>c.b*1.1f) {
+                    maps[MATERIAL_MAP_DIFFUSE].texture=ruinsEnemyTextures[3][0];maps[MATERIAL_MAP_NORMAL].texture=ruinsEnemyTextures[3][1];
+                }
+            }
+            if(!shadowPass){float d=3;SetShaderValue(lit,locSurfaceDetail,&d,SHADER_UNIFORM_FLOAT);}
+        }
+        if(ruins) {
+            // Preserve trousers and boots; replace the shirt and exposed arm shells with continuous anatomy.
+            for(int m=3;m<body.meshCount;++m){Model garment=body;garment.meshCount=1;garment.meshes=&body.meshes[m];garment.meshMaterial=&body.meshMaterial[m];Part(garment,root,tint);}
+        } else Part(body,root,tint);
+        if(ruins) {
+            for(int m=0;m<body.materialCount;++m){body.materials[m].maps[MATERIAL_MAP_DIFFUSE]=saved[m*2];body.materials[m].maps[MATERIAL_MAP_NORMAL]=saved[m*2+1];}
+            if(!shadowPass){float d=0;SetShaderValue(lit,locSurfaceDetail,&d,SHADER_UNIFORM_FLOAT);}
+        }
+    }
+    if(ruins) {
+        Color skin=flash?tint:e.freezeT>0?tint:f==2?Color{134,125,98,255}:Color{117,143,87,255};
+        DrawRuinsBody(false,root,skin,f);
+    }
     const int head = HeroBone("Head");
-    if (head >= 0 && sink == 0) {                                 // long pointed ears
+    if (!ruins && head >= 0 && sink == 0) {                                 // long pointed ears
         Matrix hm = MatrixMultiply(HMat(goblinH.world[head]), root);
         Color ear = { 120, 170, 80, 255 };
         if (flash) ear = { 255, 190, 180, 255 };
@@ -349,6 +382,44 @@ void Renderer::DrawGoblinRig(const Game& g, const Enemy& e, CreatureAnim& s, flo
             Matrix em = MatrixMultiply(MatrixMultiply(MatrixMultiply(MatrixMultiply(MatrixTranslate(0, 0.5f, 0), MatrixScale(0.05f, 0.24f, 0.09f)), MatrixRotateZ(-side * 1.25f)), MatrixRotateX(-0.45f)),
                                        MatrixTranslate(side * 0.075f, 0.1f, -0.02f));
             Part(sphere, MatrixMultiply(em, hm), ear);
+        }
+    }
+    if(ruins && head>=0) {
+        const Matrix hm=MatrixMultiply(HMat(goblinH.world[head]),root);
+        Color skin=flash ? tint : e.freezeT>0 ? tint : f==2 ? Color{134,125,98,255} : Color{117,143,87,255};
+        auto Ell=[&](Model& m,Vector3 at,Vector3 size,Color c,Vector3 rot=Vector3{}) {
+            Matrix x=MatrixMultiply(MatrixMultiply(MatrixMultiply(MatrixScale(size.x,size.y,size.z),MatrixRotateXYZ(rot)),MatrixTranslate(at.x,at.y,at.z)),hm);Part(m,x,c);
+        };
+        if(!shadowPass) {float detail=3,fill=0.10f;SetShaderValue(lit,locSurfaceDetail,&detail,SHADER_UNIFORM_FLOAT);SetShaderValue(lit,locEnemyFill,&fill,SHADER_UNIFORM_FLOAT);}
+        Ell(ruinsEnemyMesh[7],{0,0.075f,0},{0.24f,0.32f,0.24f},skin,{0,-PI/2,0});
+        Ell(ruinsEnemyMesh[7],{0,-0.025f,0.065f},{0.22f,0.12f,0.19f},Shade(skin,0.86f),{0,-PI/2,0});
+        Ell(ruinsEnemyMesh[7],{0,0.07f,0.145f},{0.085f,0.16f,0.13f},skin,{0,-PI/2,0});
+        for(int sd:{-1,1}) {
+            float side=(float)sd;
+            Ell(ruinsEnemyMesh[7],{side*0.105f,0.078f,0.04f},{0.11f,0.10f,0.16f},skin,{0,side*0.22f,side*0.15f});
+            Ell(ruinsEnemyMesh[5],{side*0.175f,0.13f,-0.03f},{0.13f,0.34f,0.085f},skin,{0,0,-side*1.05f});
+            Ell(ruinsEnemyMesh[2],{side*0.18f,0.145f,-0.004f},{0.028f,0.17f,0.028f},Shade(skin,0.65f),{0,0,-side*0.95f});
+            Ell(ruinsEnemyMesh[7],{side*0.066f,0.145f,0.10f},{0.12f,0.055f,0.11f},Shade(skin,0.74f),{0,0,side*0.12f});
+        }
+        if(!shadowPass) {float detail=0;SetShaderValue(lit,locSurfaceDetail,&detail,SHADER_UNIFORM_FLOAT);}
+        for(int sd:{-1,1}) {
+            float side=(float)sd;
+            Ell(spiderOrb,{side*0.061f,0.118f,0.137f},{0.044f,0.029f,0.026f},{169,150,78,255});
+            Ell(spiderOrb,{side*0.061f,0.118f,0.150f},{0.013f,0.024f,0.009f},{15,19,11,255});
+            Ell(ruinsEnemyMesh[5],{side*0.061f,-0.018f,0.143f},{0.021f,0.064f,0.026f},{189,176,133,255},{0,0,side*0.14f});
+            Ell(spiderOrb,{side*0.027f,0.023f,0.204f},{0.022f,0.014f,0.008f},{42,45,25,255});
+        }
+        Ell(ruinsEnemyMesh[0],{0,-0.008f,0.151f},{0.12f,0.010f,0.015f},{52,48,29,255});
+        // A healed cheek scar and a chipped ear are visible without relying on a glow.
+        Ell(ruinsEnemyMesh[0],{0.106f,0.060f,0.103f},{0.010f,0.075f,0.012f},Shade(skin,0.6f),{0,0,0.45f});
+        if(!shadowPass){float zero=0;SetShaderValue(lit,locEnemyFill,&zero,SHADER_UNIFORM_FLOAT);}
+        const int spine=HeroBone("spine_03");
+        if(spine>=0) {
+            Matrix chest=MatrixMultiply(HMat(goblinH.world[spine]),root);
+            for(int sd:{-1,1}) {
+                Matrix strap=MatrixMultiply(MatrixMultiply(MatrixMultiply(MatrixScale(0.055f,0.35f,0.045f),MatrixRotateZ(sd*0.35f)),MatrixTranslate(sd*0.11f,-0.10f,0.135f)),chest);
+                Part(ruinsEnemyMesh[0],strap,{90,68,42,255});
+            }
         }
     }
     if (sink > 0) return;
@@ -383,13 +454,15 @@ void Renderer::DrawRocks(const Game& g) {                         // thrown rock
         const Rock& r = g.rocks[i];
         Vector3 p = W(r.pos.x, r.pos.y, 0.15f);
         if (r.type == 2) {                                          // golem's crystal shard: a tumbling glowing crystal lump
+            if(!shadowPass){float detail=3,gloss=0.9f,fill=0.12f,glow=0.20f;SetShaderValue(lit,locSurfaceDetail,&detail,SHADER_UNIFORM_FLOAT);SetShaderValue(lit,locSurfaceGloss,&gloss,SHADER_UNIFORM_FLOAT);SetShaderValue(lit,locEnemyFill,&fill,SHADER_UNIFORM_FLOAT);SetShaderValue(lit,locMineralGlow,&glow,SHADER_UNIFORM_FLOAT);}
             float a = (3.0f - r.life) * r.spin;
             for (int k = 0; k < 3; ++k) {
                 Matrix m = MatrixMultiply(MatrixMultiply(MatrixMultiply(MatrixScale(0.12f, 0.42f - 0.1f * k, 0.12f), MatrixRotateZ(k * 2.1f)), MatrixRotateXYZ({ a, a * 0.6f, a * 0.3f })),
                                           MatrixTranslate(p.x, p.y, p.z));
-                Part(crystalM, m, { 140, 225, 255, 255 }, shadowPass ? 0.0f : 0.8f);
+                Part(golemQuartz, m, { 140, 225, 255, 255 }, 0.0f);
             }
             if (!shadowPass) glows.push_back({ p, 0.45f, { 120, 220, 255, 90 } });
+            if(!shadowPass){float zero=0;SetShaderValue(lit,locSurfaceDetail,&zero,SHADER_UNIFORM_FLOAT);SetShaderValue(lit,locSurfaceGloss,&zero,SHADER_UNIFORM_FLOAT);SetShaderValue(lit,locEnemyFill,&zero,SHADER_UNIFORM_FLOAT);SetShaderValue(lit,locMineralGlow,&zero,SHADER_UNIFORM_FLOAT);}
             continue;
         }
         if (r.type == 1) {                                          // a thrown spear flies point first
@@ -408,173 +481,21 @@ void Renderer::DrawRocks(const Game& g) {                         // thrown rock
 }
 
 // ---------------------------------------------------------------- Ancient stone guardian
-void Renderer::DrawGolem(const Game& g, const Enemy& e) {
-    static const Color stone[3] = { { 133, 127, 110, 255 }, { 124, 121, 132, 255 }, { 143, 119, 109, 255 } };
-    static const Color crystal[3] = { { 65, 208, 220, 255 }, { 156, 122, 236, 255 }, { 232, 118, 152, 255 } };
-    const int form = std::clamp(e.form, 0, 2);
-    const bool asleep = e.home == 0, exposed = e.bt > 0;
-    const Color rock = e.hurtT > 0 ? Color{ 225, 180, 165, 255 } :
-                       e.freezeT > 0 ? Color{ 157, 193, 207, 255 } : stone[form];
-    const Color dark = Shade(rock, 0.70f), edge = Shade(rock, 1.10f), crys = crystal[form];
-    const Color moss = { 66, 79, 57, 255 };
-    const float sc = e.scale * 0.95f;
-    const Vector3 feet = W(e.box.x + e.box.w / 2, e.box.y + e.box.h);
-    const float yaw = e.facing > 0 ? -0.3f : PI + 0.3f;
-    const Matrix root = MatrixMultiply(MatrixMultiply(MatrixScale(sc, sc, sc), MatrixRotateY(yaw)), MatrixTranslate(feet.x, feet.y, feet.z));
-    auto Stone = [&](Vector3 c, Vector3 size, Color col, Vector3 rot = { 0, 0, 0 }, float em = 0.0f) {
-        const Matrix m = MatrixMultiply(MatrixMultiply(MatrixMultiply(MatrixScale(size.x, size.y, size.z), MatrixRotateXYZ(rot)), MatrixTranslate(c.x, c.y, c.z)), root);
-        Part(guardianStone, m, col, shadowPass ? 0.0f : em);
-    };
-    auto Segment = [&](Vector3 a, Vector3 b, float width, float depth, Color col, float em = 0.0f) {
-        const Vector3 d = Vector3Subtract(b, a);
-        const float len = Vector3Length(d);
-        if (len < 0.0001f) return;
-        const Matrix rotation = QuaternionToMatrix(QuaternionFromVector3ToVector3({ 0, 1, 0 }, Vector3Scale(d, 1.0f / len)));
-        const Vector3 center = Vector3Lerp(a, b, 0.5f);
-        const Matrix m = MatrixMultiply(MatrixMultiply(MatrixMultiply(MatrixScale(width, len, depth), rotation), MatrixTranslate(center.x, center.y, center.z)), root);
-        Part(guardianStone, m, col, shadowPass ? 0.0f : em);
-    };
-    auto Veins = [&](Vector3 c, Vector3 size, Vector3 rot, float strength = 1.0f) {
-        const Matrix local = MatrixMultiply(MatrixMultiply(MatrixScale(size.x, size.y, size.z), MatrixRotateXYZ(rot)), MatrixTranslate(c.x, c.y, c.z));
-        for (const auto& path : guardianVeins) for (size_t i = 0; i + 1 < path.size(); i += 2) {
-            Segment(Vector3Transform(path[i], local), Vector3Transform(path[i + 1], local), 0.016f, 0.016f, crys,
-                    strength * (asleep ? 0.12f : exposed ? 1.0f : 0.58f));
-        }
-    };
-    const float pulse = 0.5f + 0.5f * std::sin(g.time * (exposed ? 9.0f : 2.0f));
-    const float seamEm = asleep ? 0.15f : exposed ? 1.15f : 0.85f;
-    auto Seam = [&](Vector3 a, Vector3 b, float width = 0.035f) { Segment(a, b, width, width, crys, seamEm); };
-    auto Crystal = [&](Vector3 at, float h, float w, Vector3 rot, float em) {
-        const Matrix m = MatrixMultiply(MatrixMultiply(MatrixMultiply(MatrixScale(w, h, w), MatrixRotateXYZ(rot)), MatrixTranslate(at.x, at.y, at.z)), root);
-        Part(crystalM, m, Mix(crys, WHITE, 0.22f), shadowPass ? 0.0f : em);
-    };
-    // ---- pose from the AI state
-    const float walk = std::fabs(e.vel.x) > 5 ? 1.0f : 0.0f, ph = e.box.x * 0.055f;
-    float drop = asleep ? 0.35f : 0.0f, lean = asleep ? 0.45f : 0.19f;
-    float aL1 = 0.15f + 0.35f * walk * std::sin(ph), aL2 = 0.35f, aR1 = 0.15f - 0.35f * walk * std::sin(ph), aR2 = 0.35f;   // arm angles from straight down, toward forward
-    auto U = [&](float dur) { return std::clamp(1.0f - e.aiT / dur, 0.0f, 1.0f); };
-    if (asleep) { aL1 = aR1 = 0.5f; aL2 = aR2 = 1.2f; }
-    else if (e.ai == Enemy::Windup && e.bstate == 1) { float u = U(0.85f); aL1 = aR1 = 0.15f + 2.75f * u; aL2 = aR2 = 0.35f + 0.2f * u; lean = 0.12f - 0.3f * u; }
-    else if (e.ai == Enemy::Recover && e.bstate == 1) { aL1 = aR1 = 1.25f; aL2 = aR2 = 0.25f; lean = 0.55f; drop = 0.25f; }
-    else if (e.ai == Enemy::Windup && e.bstate == 3) { float u = U(0.65f); aR1 = 0.15f - 2.4f * u; aR2 = 0.3f; lean = 0.12f - 0.15f * u; }
-    else if (e.ai == Enemy::Recover && e.bstate == 3) { aR1 = 1.5f; aR2 = 0.1f; lean = 0.3f; }
-    else if (e.ai == Enemy::Windup && e.bstate == 4) { float u = U(0.55f); aR1 = 0.15f - 0.8f * u; aR2 = 0.35f + 1.3f * u; lean = 0.12f - 0.1f * u; }
-    else if (e.ai == Enemy::Recover && e.bstate == 4) { aR1 = 1.55f; aR2 = 0.05f; lean = 0.35f; }
-    const float bob = walk * 0.05f * std::fabs(std::cos(ph)) + (asleep ? 0.02f * std::sin(g.time * 1.2f) : 0.0f);
-    // Uneven, weight-bearing boulders; no boot soles, knee guards or parallel limb plates.
-    for (int sd : { -1, 1 }) {
-        const float side = (float)sd;
-        const float swing = walk * 0.25f * std::sin(ph + (sd > 0 ? 0 : PI));
-        const float lift = walk * 0.10f * std::max(0.0f, std::cos(ph + (sd > 0 ? 0 : PI)));
-        const Vector3 hip = { -0.08f, 1.03f - drop, side * 0.36f };
-        const Vector3 foot = { swing + (asleep ? 0.25f : 0), 0.16f + lift, side * 0.40f };
-        const Vector3 knee = { 0.10f + swing * 0.5f, 0.58f - drop * 0.4f + lift, side * 0.40f };
-        Segment(hip, knee, 0.51f, 0.54f, dark);
-        Segment(knee, foot, sd > 0 ? 0.49f : 0.55f, 0.49f, rock);
-        Stone(knee, { 0.51f, 0.43f, 0.54f }, edge, { 0.20f * side, 0.1f, -0.24f });
-        Stone({ foot.x + 0.15f, foot.y, foot.z }, { 0.80f, 0.38f, 0.59f }, rock, { 0.04f, side * 0.16f, -0.08f });
-        Veins(knee, { 0.51f, 0.43f, 0.54f }, { 0.20f * side, 0.1f, -0.24f }, 0.65f);
-    }
-    const Matrix bodyM = MatrixMultiply(MatrixMultiply(MatrixTranslate(0, -1.0f, 0), MatrixRotateZ(-lean)), MatrixTranslate(0, 1.0f - drop + bob, 0));
-    auto B = [&](Vector3 v) { return Vector3Transform(v, bodyM); };
-    // A broad hunched back and tapering abdomen, like a statue eroded into natural crags.
-    Stone(B({ -0.26f, 1.80f, 0 }), { 1.17f, 1.28f, 1.16f }, rock, { 0.12f, 0.18f, -lean - 0.10f });
-    Stone(B({ -0.05f, 1.10f, 0 }), { 1.08f, 0.65f, 1.12f }, dark, { 0, 0.22f, 0.13f });
-    Stone(B({ 0.07f, 1.34f, 0 }), { 0.86f, 0.60f, 1.04f }, rock, { 0.12f, -0.18f, -0.16f });
-    Stone(B({ -0.29f, 2.14f, 0 }), { 1.17f, 0.66f, 1.39f }, edge, { 0.11f, -0.12f, -lean + 0.22f });
-    Stone(B({ -0.69f, 2.02f, -0.12f }), { 0.62f, 0.83f, 0.86f }, dark, { 0.12f, 0.2f, -0.3f });
-
-    Stone(B({ 0.18f, 1.79f, 0 }), { 0.96f, 1.08f, 1.04f }, rock, { 0.05f, 0.08f, -lean });
-
-    // A deep socket, visible from either facing direction. The plates physically part on vulnerability.
-    const float duration = e.hp < e.maxHp * 0.5f ? 1.8f : 2.4f;
-    const float opening = !exposed ? 0.0f : e.bt > duration ? 1.0f :
-        std::clamp(std::min((duration - e.bt) * 10.0f, e.bt * 8.0f), 0.0f, 1.0f);
-    for (int sd : { -1, 1 }) {
-        if (sd != (e.facing > 0 ? 1 : -1)) continue;
-        const float side = (float)sd;
-        Stone(B({ 0.36f, 1.74f, side * 0.47f }), { 0.98f, 0.99f, 0.18f }, { 32, 36, 30, 255 }, { 0, 0, -lean });
-        // Broken oval rim: unequal stones, not a rectangular hatch.
-        for (int k = 0; k < 7; ++k) {
-            const float angle = k * 2 * PI / 7.0f + 0.12f;
-            const Vector3 c = B({ 0.36f + std::cos(angle) * 0.43f, 1.74f + std::sin(angle) * 0.40f, side * 0.57f });
-            Stone(c, { 0.29f + 0.08f * H(k, 4), 0.34f + 0.06f * H(k, 7), 0.33f },
-                  k % 2 ? rock : edge, { side * 0.12f, 0.07f * k, angle - lean });
-        }
-        const Vector3 heart = B({ 0.36f, 1.74f, side * (0.60f + 0.23f * opening) });
-        const float heartWidth = 0.10f + 0.14f * opening;
-        Crystal(heart, 0.32f, heartWidth, { 0, g.time * 0.45f * side, -lean }, exposed ? 1.15f : 0.22f);
-        Crystal(heart, 0.26f, heartWidth, { 0, g.time * 0.45f * side, PI - lean }, exposed ? 0.95f : 0.18f);
-        for (int half : { -1, 1 }) {
-            const float h = (float)half;
-            Stone(B({ 0.36f + h * (0.19f + 0.30f * opening), 1.74f + h * (0.06f + 0.13f * opening),
-                      side * (0.74f - 0.10f * opening) }), { 0.47f, half < 0 ? 0.83f : 0.72f, 0.36f }, half < 0 ? rock : edge,
-                  { 0.14f * h, side * h * (0.12f + opening * 0.36f), -lean + h * (0.10f + opening * 0.25f) });
-        }
-        // Hairline fissures in the sleeping shell, with a little lichen in the upper hollows.
-        if (opening < 0.15f) {
-            Seam(B({ 0.36f, 1.47f, side * 0.84f }), B({ 0.31f, 1.70f, side * 0.88f }), 0.020f);
-            Seam(B({ 0.31f, 1.70f, side * 0.88f }), B({ 0.40f, 1.99f, side * 0.82f }), 0.018f);
-        }
-        Stone(B({ -0.39f, 2.34f, side * 0.33f }), { 0.41f, 0.075f, 0.35f }, moss, { 0.12f, 0.1f, -lean });
-        if (!shadowPass && exposed) {
-            const Vector3 p = Vector3Transform(B({ 0.36f, 1.74f, side * 0.80f }), root);
-            glows.push_back({ p, (0.24f + 0.03f * pulse) * sc, { crys.r, crys.g, crys.b, 55 } });
-        }
-    }
-    // A worn monolithic face sunk between the shoulders. Broken brow, broad nose, no helmet or visor.
-    Stone(B({ 0.16f, 2.37f, 0 }), { 0.68f, 0.67f, 0.66f }, rock, { 0.08f, -0.12f, -lean * 0.6f });
-    Stone(B({ 0.41f, 2.42f, -0.10f }), { 0.35f, 0.20f, 0.38f }, edge, { 0.16f, 0.2f, -0.24f });
-    Stone(B({ 0.40f, 2.40f, 0.17f }), { 0.30f, 0.17f, 0.25f }, rock, { -0.12f, 0.18f, 0.13f });
-    Stone(B({ 0.47f, 2.29f, 0.02f }), { 0.25f, 0.32f, 0.25f }, edge, { 0, 0.2f, -0.10f });
-    Stone(B({ 0.30f, 2.17f, 0 }), { 0.42f, 0.28f, 0.48f }, dark, { 0.13f, 0, -0.13f });
-    for (int sd : { -1, 1 }) {
-        const float side = (float)sd;
-        Stone(B({ 0.40f, 2.37f, side * 0.20f }), { 0.13f, 0.09f, 0.12f }, { 34, 37, 30, 255 });
-        Stone(B({ 0.43f, 2.38f, side * 0.235f }), { 0.063f, 0.045f, 0.067f }, crys, {}, asleep ? 0.1f : 0.7f);
-    }
-    // Unequal craggy shoulders and long stone arms, with only sparse crystal growth.
-    for (int sd : { -1, 1 }) {
-        const float side = (float)sd;
-        const float a1 = sd > 0 ? aR1 : aL1, a2 = sd > 0 ? aR2 : aL2;
-        const Vector3 sh = B({ -0.44f, 2.18f, side * 0.84f });
-        const Vector3 shoulderSize = { sd > 0 ? 0.95f : 0.80f, sd > 0 ? 0.77f : 0.64f, 0.79f };
-        const Vector3 shoulderRot = { 0.18f * side, 0.12f * side, -lean + 0.26f * side };
-        Stone(sh, shoulderSize, rock, shoulderRot);
-        Veins(sh, shoulderSize, shoulderRot);
-        Stone(Vector3Add(sh, { -0.18f, 0.28f, side * 0.04f }), { 0.42f, 0.12f, 0.40f }, moss, { 0.1f, side * 0.2f, 0.15f });
-        const Matrix leanM = MatrixRotateZ(-lean);
-        const Vector3 d1 = Vector3Transform({ std::sin(a1), -std::cos(a1), 0 }, leanM);
-        const Vector3 d2 = Vector3Transform({ std::sin(a1 + a2), -std::cos(a1 + a2), 0 }, leanM);
-        Vector3 elbow = Vector3Add(sh, Vector3Scale(d1, 0.60f)); elbow.z += side * 0.06f;
-        Vector3 fist = Vector3Add(elbow, Vector3Scale(d2, 0.60f)); fist.z += side * 0.05f;
-        Segment(sh, elbow, 0.46f, 0.48f, dark);
-        Stone(elbow, { 0.45f, 0.40f, 0.46f }, rock, { 0.18f, 0.12f, 0.27f * side });
-        Segment(elbow, fist, 0.51f, 0.54f, rock);
-        const Vector3 handSize = { sd > 0 ? 0.76f : 0.69f, 0.64f, 0.70f };
-        const Vector3 handRot = { 0.20f, side * 0.19f, 0.19f * side };
-        Stone(fist, handSize, dark, handRot);
-        Veins(fist, handSize, handRot, 0.8f);
-        for (int k = 0; k < 3; ++k)
-            Stone(Vector3Add(fist, { 0.20f + 0.04f * H(k, sd), -0.02f, (k - 1) * 0.18f }),
-                  { 0.35f, 0.37f + H(k, 3) * 0.10f, 0.24f }, rock, { 0.12f, 0, (k - 1) * 0.18f });
-        Crystal(Vector3Add(sh, { -0.20f, 0.26f, side * 0.08f }), sd > 0 ? 0.22f : 0.31f, 0.075f, { side * 0.24f, 0, 0.40f }, seamEm);
-
-    }
-}
-
 void Renderer::DrawShocks(const Game& g) {                         // golem shockwaves: crystal spikes bursting up along the floor
+    if(!shadowPass){float detail=3,gloss=0.9f,fill=0.12f,glow=0.25f;SetShaderValue(lit,locSurfaceDetail,&detail,SHADER_UNIFORM_FLOAT);SetShaderValue(lit,locSurfaceGloss,&gloss,SHADER_UNIFORM_FLOAT);SetShaderValue(lit,locEnemyFill,&fill,SHADER_UNIFORM_FLOAT);SetShaderValue(lit,locMineralGlow,&glow,SHADER_UNIFORM_FLOAT);}
     for (const auto& w : g.shocks) {
         Vector3 p = W(w.pos.x, w.pos.y, 0);
         const float a = std::clamp(w.life * 2.0f, 0.0f, 1.0f);
         for (int k = 0; k < 4; ++k) {
             float dx = -w.dir * k * 0.22f, h = (0.75f - 0.15f * k) * a, z = -0.6f + 0.45f * k * ((k % 2) ? 1 : -1) + 0.3f;
             Matrix m = MatrixMultiply(MatrixMultiply(MatrixScale(0.13f, h, 0.13f), MatrixRotateZ(-w.dir * (0.25f + 0.1f * k))), MatrixTranslate(p.x + dx, p.y - 0.05f, z));
-            Part(crystalM, m, { 150, 230, 255, 255 }, shadowPass ? 0.0f : 0.8f);
+            Part(golemQuartz, m, { 150, 230, 255, 255 });
         }
         if (!shadowPass) {
             glows.push_back({ { p.x, p.y + 0.3f, 0 }, 0.8f, { 120, 220, 255, (unsigned char)(90 * a) } });
             if (FR(0, 1) < frameDt * 30) SpawnFlame({ p.x + FR(-0.2f, 0.2f), p.y + 0.05f, FR(-0.8f, 0.6f) }, { -w.dir * FR(0.2f, 0.8f), FR(0.3f, 1.0f), 0 }, FR(0.3f, 0.6f), FR(0.08f, 0.15f), 5, { 140, 140, 150, 255 });
         }
     }
+    if(!shadowPass){float zero=0;SetShaderValue(lit,locSurfaceDetail,&zero,SHADER_UNIFORM_FLOAT);SetShaderValue(lit,locSurfaceGloss,&zero,SHADER_UNIFORM_FLOAT);SetShaderValue(lit,locEnemyFill,&zero,SHADER_UNIFORM_FLOAT);SetShaderValue(lit,locMineralGlow,&zero,SHADER_UNIFORM_FLOAT);}
+
 }

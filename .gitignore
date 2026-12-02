@@ -19,3 +19,8 @@ assets/hero/T_Ranger_ORM.png
 # raw sound packs (re-downloadable; the game uses assets/sfx built by tools/sfx/build_sfx.py)
 art/sfx/
 art/music/
+
+# runtime outputs written next to the exe
+gpu.txt
+audio.txt
+settings.cfg

@@ -3,6 +3,7 @@
 // A save stores the run (seed + depth, so the level regenerates identically) and the hero's progression; loading
 // puts the hero back at that depth's campfire. Files: <exe dir>/saves/slotN.sav (plain key=value text).
 #include "Game.h"
+#include "Controls.h"
 #include "Rpg.h"
 #include <cstdio>
 #include <cstring>
@@ -75,6 +76,11 @@ bool Game::SaveSlot(int s) {
     f << "keys=";
     for (int i = 0; i < NSPELL; ++i) f << pl.slot[i];
     f << "\n";
+    for (int i = 0; i < items::NGEAR; ++i) f << "gear" << i << "=" << items::Serialize(pl.gear[i]) << "\n";
+    for (int i = 0; i < items::NBAG; ++i) f << "bag" << i << "=" << items::Serialize(pl.bag[i]) << "\n";
+    f << "tree=";
+    for (int i = 0; i < skills::NSKILL; ++i) f << (int)pl.tree[i];
+    f << "\n";
     f.flush();
     const bool ok = (bool)f;
     RefreshSlots();
@@ -118,12 +124,16 @@ bool Game::LoadSlot(int s) {
             for (int i = 0; ok && i < NSPELL; ++i) { sl[i] = v[i] - '0'; ok = sl[i] >= 0 && sl[i] < NSPELL && !seen[sl[i]]; if (ok) seen[sl[i]] = true; }
             if (ok) for (int i = 0; i < NSPELL; ++i) np.slot[i] = sl[i];
         }
+        else if (k.rfind("gear", 0) == 0 && k.size() == 5) { int i = k[4] - '0'; items::Item it; if (i >= 0 && i < items::NGEAR && items::Parse(line.substr(eq + 1), it) && (it.Empty() || it.slot == i)) np.gear[i] = it; }
+        else if (k.rfind("bag", 0) == 0 && k.size() == 4) { int i = k[3] - '0'; items::Item it; if (i >= 0 && i < items::NBAG && items::Parse(line.substr(eq + 1), it)) np.bag[i] = it; }
+        else if (k == "tree") { std::string v = line.substr(eq + 1); for (int i = 0; i < skills::NSKILL && i < (int)v.size(); ++i) np.tree[i] = (uint8_t)std::clamp(v[i] - '0', 0, skills::NODES[i].maxRank); }
         else if (k.rfind("spell", 0) == 0 && k.size() == 6) { int i = k[5] - '0'; if (i >= 0 && i < NSPELL) np.spellRank[i] = std::clamp((int)v, 0, SPELL_MAX_RANK); }
     }
     if (f.bad() || ver != SAVE_VERSION) return false;
     // Commit only after validation so rejected files cannot alter the current run.
     kills = savedKills;
     pl = np;
+    RecalcBonus();
     pl.hp = pl.st.MaxHp(); pl.mana = pl.st.MaxMana(); pl.stamina = pl.st.MaxStamina();
     runSeed = seed; lostXp = 0; msgT = 0; restDepth = std::min(rest, d);
     EnterDepth(d);
@@ -134,7 +144,7 @@ bool Game::LoadSlot(int s) {
 
 void Game::OpenSlots(bool saving) {
     RefreshSlots();
-    slotSaving = saving; slotConfirm = -1; slotFlash = 0;
+    slotSaving = saving; slotConfirm = -1; slotDelete = -1; slotFlash = 0;
     if (slotSel < 0 || slotSel >= NSLOT) slotSel = 0;
     if (!saving && !slots[slotSel].used) for (int s = 0; s < NSLOT; ++s) if (slots[s].used) { slotSel = s; break; }
     slotReturn = state;
@@ -154,7 +164,18 @@ void Game::UpdateSlots(float dt) {
         if (CheckCollisionPointRec(m, SlotRect(i))) {
             if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) { if (slotSel != i) slotConfirm = -1; slotSel = i; act = true; }
         }
-    if (slotSel != prevSel) SfxUi("ui_move", 0.6f);
+    if (slotSel != prevSel) { SfxUi("ui_move", 0.6f); slotDelete = -1; }
+    // X / Delete / right-click: delete the selected save (press twice to confirm)
+    bool del = IsKeyPressed(KEY_X) || IsKeyPressed(KEY_DELETE);
+    for (int i = 0; i < NSLOT; ++i) if (IsMouseButtonPressed(MOUSE_BUTTON_RIGHT) && CheckCollisionPointRec(m, SlotRect(i))) { if (slotSel != i) slotDelete = -1; slotSel = i; del = true; }
+    if (del) {
+        if (!slots[slotSel].used) { slotFlash = 0.4f; SfxUi("ui_error", 0.6f); return; }
+        if (slotDelete != slotSel) { slotDelete = slotSel; slotConfirm = -1; SfxUi("ui_error", 0.5f); return; }
+        std::remove(SlotPath(slotSel).c_str());
+        slotDelete = -1; RefreshSlots(); SfxUi("shatter", 0.5f, 1.3f);
+        return;
+    }
+    if (act) slotDelete = -1;
     if (!act) return;
     if (slotSaving) {
         if (slots[slotSel].used && slotConfirm != slotSel) { slotConfirm = slotSel; SfxUi("ui_error", 0.5f); return; }   // overwrite needs a second press
@@ -190,10 +211,12 @@ void Game::DrawSlots() {
             DrawText(TextFormat("Level %d   Depth %d   %d kills", si.level, si.depth, si.kills), (int)r.x + 10, (int)r.y + 22, 10, text);
             DrawText(si.when.c_str(), (int)(r.x + r.width) - MeasureText(si.when.c_str(), 10) - 10, (int)r.y + 7, 10, mute);
         } else DrawText("- empty -", (int)r.x + 10, (int)r.y + 22, 10, mute);
-        if (sel && slotSaving && slotConfirm == i)
+        if (sel && slotDelete == i)
+            DrawText("Delete this save? Press X again", (int)(r.x + r.width) - MeasureText("Delete this save? Press X again", 10) - 10, (int)r.y + 22, 10, { 255, 90, 80, 255 });
+        else if (sel && slotSaving && slotConfirm == i)
             DrawText("Overwrite? Press again", (int)(r.x + r.width) - MeasureText("Overwrite? Press again", 10) - 10, (int)r.y + 22, 10, { 255, 140, 90, 255 });
     }
-    const char* help = slotSaving ? "UP/DOWN or 1-3 choose    ENTER / F save    ESC back" : "UP/DOWN or 1-3 choose    ENTER load    ESC back";
+    const char* help = slotSaving ? "UP/DOWN or 1-3 choose    ENTER / F save    X delete    ESC back" : "UP/DOWN or 1-3 choose    ENTER load    X delete    ESC back";
     DrawText(help, VW / 2 - MeasureText(help, 10) / 2, 318, 10, mute);
 }
 
@@ -320,7 +343,7 @@ void Game::PlaceRemains() {
     const float T = (float)world::TILE;
     int best = -1, bestRow = -1;
     rpg::Rng r(runSeed * 31u + (uint32_t)depth * 977u);
-    for (int x = 14; x < lvl.w - (world::Ruins(depth) ? 30 : 14); ++x) {
+    for (int x = lvl.apron + 14; x < lvl.w - (world::Ruins(depth) ? 30 : 14); ++x) {
         bool ok = true;
         for (int k = -2; k <= 2 && ok; ++k) ok = lvl.surf[x + k] >= 0 && std::abs(lvl.surf[x + k] - lvl.surf[x]) <= 1 && !lvl.IsLava(x + k) && !lvl.InLair(x + k);   // flat-ish, no pit edge, no lava
         for (const auto& c : lvl.climbs) if (std::abs(c.cx - x) < 6) ok = false;
@@ -360,10 +383,11 @@ void Game::SearchRemains() {
     const size_t before = scrolls.size();
     if (rng.Chance(0.55f)) DropScroll({ at.x, at.y - 6 }, -1, true);
     if (scrolls.size() > before) Notice("You search the fallen adventurer... a spell scroll!", SPELLS[scrolls.back().spell].col);
-    else if (rng.Chance(0.6f)) { pl.attrPoints += 1; Notice("You search the fallen adventurer... an old charm: +1 attribute point  [C]", { 255, 220, 120, 255 }); }
+    else if (rng.Chance(0.6f)) { pl.attrPoints += 1; Notice(TextFormat("You search the fallen adventurer... an old charm: +1 attribute point  [%s]", ctl::Key(ctl::A_CHAR).c_str()), { 255, 220, 120, 255 }); }
     else {
         pl.hp = pl.st.MaxHp(); pl.mana = pl.st.MaxMana();
         Orb h; h.pos = at; h.vel = { 0, -240 }; h.heal = true; orbs.push_back(h);
+        DropItem({ at.x, at.y - 10 }, items::R_MAGIC, 2.0f);
         Notice("You search the fallen adventurer... a healing draught", { 140, 255, 160, 255 });
     }
     Burst(at, { 255, 214, 110, 255 }, 26, 170);
@@ -381,26 +405,54 @@ void Game::LoadSettings() {
         float v = std::strtof(line.c_str() + eq + 1, nullptr);
         for (int i = 0; i < 4; ++i) if (k == keys[i]) vol[i] = std::clamp(v, 0.0f, 1.0f);
         if (k == "muted") muted = v > 0.5f;
+        if (k == "displayMode" && (line.substr(eq+1)=="1" || line.substr(eq+1)=="2"))
+            displayMode=line[eq+1]=='1' ? DisplayMode::Fullscreen : DisplayMode::Borderless;
+        if (k == "windowSize" || k == "fullscreenSize") {
+            int w=0,h=0; char extra;
+            if (std::sscanf(line.c_str()+eq+1,"%5dx%5d%c",&w,&h,&extra)==2 && w>=320 && h>=200 && w<=16384 && h<=16384) {
+                if(k=="windowSize"){ windowWidth=w; windowHeight=h; }
+                else { fullWidth=w; fullHeight=h; }
+            }
+        }
         if (k == "quality") gfxQuality = std::clamp((int)v, 0, 2);
         if (k == "unlockBlade") unlockBlade = v > 0.5f;
+        if (k == "codex") codex = (uint8_t)std::clamp((int)v, 0, 255);
         if (k == "unlockFire") unlockFire = v > 0.5f;
+        if (k == "bind") ctl::Parse(line.substr(eq + 1));
     }
 }
 
 void Game::SaveSettings() {
     std::ofstream f(std::string(GetApplicationDirectory()) + "settings.cfg", std::ios::trunc);
-    f << "master=" << vol[0] << "\nmusic=" << vol[1] << "\neffects=" << vol[2] << "\nambience=" << vol[3] << "\nmuted=" << (muted ? 1 : 0) << "\nquality=" << gfxQuality << "\nunlockBlade=" << (unlockBlade ? 1 : 0) << "\nunlockFire=" << (unlockFire ? 1 : 0) << "\n";
+    f << "master=" << vol[0] << "\nmusic=" << vol[1] << "\neffects=" << vol[2] << "\nambience=" << vol[3] << "\nmuted=" << (muted ? 1 : 0) << "\nquality=" << gfxQuality << "\ndisplayMode=" << (int)(debugDisplay ? userDisplayMode : displayMode) << "\nwindowSize=" << (debugDisplay ? userWinW : windowWidth) << "x" << (debugDisplay ? userWinH : windowHeight) << "\nfullscreenSize=" << fullWidth << "x" << fullHeight << "\nunlockBlade=" << (unlockBlade ? 1 : 0) << "\nunlockFire=" << (unlockFire ? 1 : 0) << "\ncodex=" << (int)codex << "\nbind=" << ctl::Serialize() << "\n";
 }
 
 namespace { Rectangle VolBar(int i, float y) { return { VW / 2.0f - 10, y + 16.0f + i * 15, 120, 9 }; } }
 
 void Game::UpdateVolumeMenu() {
     bool changed = false;
-    if (IsKeyPressed(KEY_UP) || IsKeyPressed(KEY_W)) { volSel = (volSel + 4) % 5; SfxUi("ui_move", 0.6f); }
-    if (IsKeyPressed(KEY_DOWN) || IsKeyPressed(KEY_S)) { volSel = (volSel + 1) % 5; SfxUi("ui_move", 0.6f); }
-    if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {                // clicking the graphics row selects it
-        Vector2 m = VMouse(); Rectangle rr = VolBar(4, state == State::Title ? 170.0f : 204.0f);
-        if (CheckCollisionPointRec(m, { rr.x, rr.y - 3, rr.width, rr.height + 6 })) volSel = 4;
+    if (IsKeyPressed(KEY_UP) || IsKeyPressed(KEY_W)) { volSel = (volSel + 6) % 7; SfxUi("ui_move", 0.6f); }
+    if (IsKeyPressed(KEY_DOWN) || IsKeyPressed(KEY_S)) { volSel = (volSel + 1) % 7; SfxUi("ui_move", 0.6f); }
+    const float menuY=state==State::Title ? 170.0f : 204.0f;
+    const Vector2 mouse=VMouse();
+    bool clicked=false;
+    if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
+        for(int i=0;i<7;++i) {
+            const Rectangle row=VolBar(i,menuY);
+            if(CheckCollisionPointRec(mouse,{row.x,row.y-3,row.width,row.height+6})) {
+                volSel=i; clicked=true; break;
+            }
+        }
+    }
+    if(volSel>=5) {
+        int step=(IsKeyPressed(KEY_LEFT)||IsKeyPressed(KEY_A)) ? -1 :
+                 (IsKeyPressed(KEY_RIGHT)||IsKeyPressed(KEY_D)) ? 1 : 0;
+        const Rectangle row=VolBar(volSel,menuY);
+        if(clicked) step=mouse.x<row.x+row.width/2 ? -1 : 1;
+        if(step && volSel==5) ChangeDisplayMode(static_cast<DisplayMode>(((int)displayMode+3+step)%3));
+        if(step && volSel==6) StepResolution(step);
+        if(IsKeyPressed(KEY_M)) { muted=!muted; SaveSettings(); }
+        return;
     }
     if (volSel == 4) {                                            // graphics quality row
         int d = (IsKeyPressed(KEY_LEFT) || IsKeyPressed(KEY_A)) ? -1 : (IsKeyPressed(KEY_RIGHT) || IsKeyPressed(KEY_D)) ? 1 : 0;
@@ -432,7 +484,7 @@ void Game::UpdateVolumeMenu() {
 
 void Game::DrawVolumeMenu(float y) {
     const char* names[4] = { "Master", "Music", "Effects", "Ambience" };
-    const char* head = muted ? "SOUND  (muted - M to unmute)" : "SOUND";
+    const char* head = muted ? "SETTINGS  (sound muted)" : "SETTINGS";
     DrawText(head, VW / 2 - MeasureText(head, 10) / 2, (int)y, 10, { 214, 176, 104, 255 });
     for (int i = 0; i < 4; ++i) {
         Rectangle r = VolBar(i, y);
@@ -457,6 +509,23 @@ void Game::DrawVolumeMenu(float y) {
         const char* qd[3] = { "fastest", "sharp", "sharpest" };
         DrawText(qd[gfxQuality], (int)(r.x + r.width + 8), (int)r.y - 1, 10, { 200, 200, 210, 255 });
     }
-    const char* hint = "UP/DOWN choose    LEFT/RIGHT or drag adjust    M mute    F5 graphics";
-    DrawText(hint, VW / 2 - MeasureText(hint, 10) / 2, (int)y + 96, 10, { 140, 140, 150, 255 });
+    const char* modes[]={"Windowed","Fullscreen","Borderless"};
+    for(int i=5;i<=6;++i) {
+        const Rectangle r=VolBar(i,y);
+        const bool desktop=i==6 && displayMode==DisplayMode::Borderless;
+        const Color ink=i==volSel ? Color{255,230,160,255} : LIGHTGRAY;
+        const char* label=i==5 ? "Window mode" : "Resolution";
+        const char* value=i==5 ? modes[(int)displayMode] : TextFormat("%d x %d",GetScreenWidth(),GetScreenHeight());
+        DrawText(label,(int)r.x-12-MeasureText(label,10),(int)r.y-1,10,ink);
+        DrawRectangleRec({r.x,r.y-2,r.width,r.height+4},{40,40,50,220});
+        DrawText(value,(int)(r.x+(r.width-MeasureText(value,10))/2),(int)r.y-1,10,ink);
+        if(desktop) DrawText("Desktop",(int)(r.x+r.width+8),(int)r.y-1,10,GRAY);
+        else {
+            DrawText("<",(int)r.x+4,(int)r.y-1,10,ink);
+            DrawText(">",(int)(r.x+r.width-12),(int)r.y-1,10,ink);
+        }
+        if(i==volSel) DrawRectangleLinesEx({r.x-2,r.y-4,r.width+4,r.height+8},1,ink);
+    }
+    const char* hint = "UP/DOWN choose    LEFT/RIGHT adjust    M mute    F11 toggle window";
+    DrawText(hint, VW / 2 - MeasureText(hint, 10) / 2, (int)y + 123, 10, { 140, 140, 150, 255 });
 }

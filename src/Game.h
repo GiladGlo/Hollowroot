@@ -1,11 +1,14 @@
 // Hollowroot - game state, entities, combat, rendering (M0 prototype)
 #pragma once
 #include "Rpg.h"
+#include "Items.h"
+#include "Skills.h"
 #include "World.h"
 #include "raylib.h"
 #include <string>
 #include <algorithm>
 #include <vector>
+#include <map>
 
 constexpr int VW = 640, VH = 360;   // virtual resolution
 constexpr float BOW_DRAW = 0.16f, BOW_ANIM = 0.5f;   // bow draw time before release, whole bow animation
@@ -47,6 +50,10 @@ struct Player {
     int hangCol = 0; float hangTop = 0, hangCd = 0, pullT = 0;              // novaT: Frost Nova wind-up before it goes off
     int swordTier = 0, weaponRank = 0, emberShards = 0;     // weapons (this run): sword 1 = Flame Blade; rank +10% sword & bow (3 ember shards each, max 3)
     int fireArrows = 0, fireArrowCap = 0; bool fireOn = true;   // fire arrows: count, quiver size (refilled at the campfire); X toggles
+    items::Item gear[items::NGEAR], bag[items::NBAG];      // M1: equipped gear (this run) and spare finds
+    uint8_t tree[skills::NSKILL] = {};                     // skill tree ranks (kept like spell ranks)
+    float shield = 0, shieldT = 0, wardCd = 0, riposteT = 0; // Arcane Ward shield, Riposte window
+    int castCount = 0; bool heartUsed = false;             // Overload counter; Heart of the Old Tree used this depth
     bool drawing = false; float drawHold = 0, charge = 0, aimAng = 0;   // bow: held draw time, 0..1 charge, aim angle (rad, up = +)                            // falling damage: highest point of the current fall; recent roll press            // rank 0 = not learned yet (scrolls teach spells)
 };
 
@@ -60,7 +67,8 @@ struct Enemy {
     float aiT = 0, hurtT = 0, hp = 1, maxHp = 1, dmg = 1, speed = 100, scale = 1;
     int xp = 1;
     float homeX = 0, lastHitT = 99, jumpT = 99, climbFromY = 0, stuckT = 0, stuckX = 0;
-    bool climbing = false, airPush = false;
+    bool climbing = false, airPush = false, heldRecently = false;
+    int detour = 0; float dropT = 0, leapVx = 260; int jumpKind = 0;   // jumpKind (sim stats): 1 gap leap, 2 leap up, 3 step climb, 4 drop down                         // wolves / spiders: walking to a way down to a hero below; dropping through a plank
     bool dealtHit = false;
     float slowT = 0, freezeT = 0, rootT = 0, burnT = 0, burnDps = 0, burnTick = 0;   // spell status effects
     float stunT = 0, bleedT = 0, bleedDps = 0;              // rank 5: lightning stun, thorned roots bleed
@@ -71,7 +79,8 @@ struct Enemy {
     float orbitA = 0, bt = 0, bcd = 0;
 };
 
-struct Arrow    { world::Vec pos, vel; float life = 2.0f, dmg = 0, charge = 0; bool crit = false; bool alive = true, stuck = false, fire = false; };
+struct Arrow    { world::Vec pos, vel; float life = 2.0f, dmg = 0, charge = 0; bool crit = false; bool alive = true, stuck = false, fire = false; int pierce = 0, nHit = 0; int hitUid[4] = { -1, -1, -1, -1 }; };
+struct Loot     { world::Vec pos, vel; items::Item it; float age = 0, nagT = 0; bool alive = true; };   // gear lying on the ground
 struct Shock    { world::Vec pos; float dir = 1, speed = 260, life = 2.0f, dmg = 0; bool hit = false, alive = true; };   // golem shockwave running along the floor
 struct Rock     { world::Vec pos, vel; float life = 3.0f, dmg = 0, spin = 0; bool alive = true; int type = 0; };   // goblin's thrown rock (type 1: lizard man's spear)
 struct Bolt     { world::Vec pos, vel; float life = 1.6f, dmg = 0; bool alive = true; int rank = 1; bool shard = false; int skipUid = -1; };   // skipUid: embers spare the enemy their bolt hit   // firebolt (shard: rank 3+ split ember)
@@ -84,12 +93,15 @@ struct Orb      { world::Vec pos, vel; int xp = 0; bool heal = false; float age 
 struct FloatTxt { world::Vec pos; std::string text; Color col; float t = 0; };
 struct Particle { world::Vec pos, vel; float life = 0, maxLife = 1, size = 2; Color col; };
 
+enum class DisplayMode { Windowed, Fullscreen, Borderless };
+
 class Game {
     friend class Renderer;
     friend class Audio;
 public:
     void Init();
     void Update(float dt);
+    void DrawCredits();
     void DrawOverlay();   // HUD + menus into the active VW x VH target (world is drawn by Renderer)
     bool wantQuit = false;
     // ---- sound requests for the audio module (consumed each frame)
@@ -100,6 +112,39 @@ public:
     bool muted = false;
     bool unlockBlade = false, unlockFire = false;          // found at least once (settings.cfg): fire arrows turn up more often
     float WeaponMult() const { return 1.0f + 0.1f * pl.weaponRank; }
+    // ---- M1 RPG core: gear, skill tree
+    std::vector<Loot> loot;
+    int panelTab = 0, gearSel = -1, treeSel = -1;          // character screen tab: 0 character, 1 gear, 2 skills
+    float newGearT = 0;                                      // HUD: "new gear [I]" flash
+    int statDrops = 0, statTaken = 0, statMaxGear = 0;       // sim: gear dropped / picked up, most pieces worn at once
+    uint8_t codex = 0;                                       // legendaries ever found (settings.cfg)
+    void RecalcBonus();
+    bool Has(int legend) const { return pl.gear[legend].Legendary(); }
+    int Rank(int s) const { return pl.tree[s]; }
+    int SpellRanksAbove1() const { int n = 0; for (int i = 0; i < NSPELL; ++i) n += std::max(0, pl.spellRank[i] - 1); return n; }
+    float ManaCost(int sp) const { return SpellCost(sp, pl.spellRank[sp]) * std::max(0.4f, 1.0f - pl.st.b.manaCost); }
+    void DropItem(world::Vec at, int minRarity = 0, float legendMult = 1.0f, int slot = -1);
+    void MaybeDropGear(const Enemy& e);
+    void UpdateLoot(float dt);
+    bool TakeItem(const items::Item& it, bool quiet = false);   // auto-equips into an empty slot, else into the bag
+    void EquipFromBag(int i);
+    void Unequip(int s);
+    void Salvage(int i);
+    void UpdateGearTab();
+    void UpdateSkillTab();
+    void DrawGearTab();
+    void DrawSkillTab();
+    void DrawItemTip(const items::Item& it, const items::Item* cmp, float x, float y, float w);
+    bool RankSkill(int id);
+    void BotSpendSkills();
+    bool TestItems();
+    void DebugGear(int n);
+    void DebugAtStart() { EnterDepth(depth); cam = { pl.box.x + pl.box.w / 2, pl.box.y + pl.box.h / 2 }; banner = 0; enemies.clear(); }   // test: stand where the depth begins
+    void NewGame();                                        // title screen ENTER: a fresh level-1 hero (death "try again" keeps progress)
+    bool TestNewGame();
+    bool TestPitDrops();
+    void DebugPanel(int t) { state = State::CharPanel; panelTab = std::clamp(t, 0, 2); gearSel = items::NGEAR; treeSel = skills::BL_SWEEP; pl.skillPoints = std::max(pl.skillPoints, 3); }   // test: open a tab
+    void DebugLoot(int n) { for (int i = 0; i < n; ++i) DropItem({ pl.box.x + 90 + 44.0f * i, pl.box.y - 10 }, i % 4, 1.0f); }   // test: gear on the ground ahead                                   // test: n random items in the bag (+ fill the gear)
     void GiveFireArrows(int n, int cap);
     bool GiveEmberShard();                               // true when 3 shards forged a weapon rank
     void GiveFlameBlade();
@@ -108,8 +153,19 @@ public:
     void DebugWeapons() { pl.swordTier = 1; pl.fireArrowCap = pl.fireArrows = 30; }
     int volSel = 0;                                          // selected volume row in the pause menu
     float MasterVol() const { return muted ? 0.0f : vol[0]; }
-    bool combatMusic = false, titleOpts = false;
+    bool combatMusic = false, titleOpts = false, titleCredits = false;
+    bool ctlOpen = false; int ctlSel = 0, ctlCapture = -1; float ctlWait = 0; std::string ctlMsg;   // CONTROLS screen (title / pause: C)
+    void OpenControls();
+    void UpdateControls(float dt);
+    void DrawControls();
     int gfxQuality = 1;                                      // 0 Low, 1 High, 2 Ultra (F5 cycles; also in the pause menu)                                // enemies engaging the hero (music fades in the battle track)
+    DisplayMode displayMode=DisplayMode::Windowed;
+    int windowWidth=1280, windowHeight=720, fullWidth=0, fullHeight=0;
+    // debug / test runs (any command-line arguments): windowed 1280x720 whatever the settings; the player's own display settings are kept on save
+    bool debugDisplay=false; DisplayMode userDisplayMode=DisplayMode::Windowed; int userWinW=1280, userWinH=720;
+    void ApplyDisplay(DisplayMode target);
+    void ChangeDisplayMode(DisplayMode mode);
+    void StepResolution(int delta);
     void LoadSettings();
     void SaveSettings();
     void UpdateVolumeMenu();
@@ -121,6 +177,7 @@ public:
     bool DebugWarpToClimb(int stage);   // 0 = foot of the first climbing tree, 1 = halfway, 2 = just below the top branch   // stand on the k-th platform (screenshot tests)
     bool bot = false;          // --bot: auto-player
     bool BowFullyDrawn() const { return pl.drawing && pl.drawHold >= BOW_DRAW - 0.02f; }
+    float RegularHit() const { return depth >= 4 ? 1.2f : 1.0f; }   // balance: regular enemies hit 20% harder from the Crystal Caves on
     float EarlyEase() const { return depth <= 2 ? 1.0f : depth == 3 ? 0.5f : 0.0f; }   // balance: wolves hit softer / lunge less often at depths 1-3
     int restDepth = 0;                                    // depth of the last campfire rest (0 = none yet): where a run resumes after death
     int wakeDepth = 0;                                    // death screen choice: wake at the campfire depth or any easier one (0 = default)
@@ -148,7 +205,7 @@ public:
     }
     void DebugGoblins(int n) { for (int i = 0; i < n; ++i) SpawnGoblin(pl.box.x + 140 + 70 * i, threat); for (auto& e : enemies) if (e.kind == 1 || e.kind == 3) e.throwCd = 0.3f + 0.5f * (e.uid % 3); }
     void DebugAtRemains(int search) { if (!remainsOk) return; pl.box.x = remains.x - 60 * remainsFacing - pl.box.w / 2; pl.box.y = remains.y - pl.box.h - 1; pl.vel = {}; pl.facing = remainsFacing > 0 ? 1 : -1; cam = { pl.box.x, pl.box.y }; enemies.erase(std::remove_if(enemies.begin(), enemies.end(), [](const Enemy& e) { return !e.flying; }), enemies.end()); if (search) SearchRemains(); }
-    void DebugPause(int title) { if (title) { state = State::Title; titleOpts = true; } else state = State::Paused; }
+    void DebugPause(int title) { if (title == 5) { state = State::Title; return; } if (title == 3 || title == 4) { state = title == 3 ? State::Title : State::Paused; ctlOpen = true; } else if (title) { state = State::Title; (title == 2 ? titleCredits : titleOpts) = true; } else state = State::Paused; }   // 1 sound options, 2 credits, 3 title controls, 4 pause controls
     void DebugSwapKeys() { std::swap(pl.slot[0], pl.slot[2]); }
     void DebugNotice(const char* t) { Notice(t, { 255, 220, 120, 255 }); }
     void DebugStep(int k) {                                     // test: stand next to the k-th drop of 2+ rows (not a pit)
@@ -211,6 +268,10 @@ public:
     bool TestLedgeGrab();
     int TestExit(int d);
     bool TestBowTurn();
+    bool TestLineOfSight();
+    void BalanceReport();                                  // --balance: hits to kill / to die per depth (balance.txt)
+    void SimGear(int d);
+    std::map<std::string, int> stuckSpots; std::map<std::string, std::string> stuckWhere;                 // --sim: where chasing enemies stood still (depth / column / kind)
     void BenchWeapons();
     void TestHeavy(int d);
     int TestHeavyLedge(int d, int k);
@@ -248,13 +309,18 @@ private:
     void UpdateTroll(Enemy& e, float dt);
     bool HeavyMove(Enemy& e, float dt);                    // heavies: step hops, leap slams, thrown blocks (wind-up + flight)
     void HeavyChase(Enemy& e, float dt, int toward, bool walk, float adx, float spd);   // walk / hop steps / plan a leap or a throw
+    void ShowHeavyHint(const Enemy& e);
+    bool heavyNotice = false;
     bool heavyHint[2] = { false, false };                  // first sighting notices this depth
     float flashT = 0, thunderT = 6;                        // depth 9 storm: lightning flash (renderer reads flashT), time to the next strike
     bool ShaftBot(Input& in);                              // bot: climb the landings of the depth-8 shaft
     std::vector<Shock> shocks;
     const Enemy* Boss() const { for (const auto& e : enemies) if (e.alive && e.kind == 4 && e.home == 1) return &e; return nullptr; }
     bool lairHint = false;
-    Enemy* FindTarget(float range);                       // smart auto-aim: locked target, else the nearest enemy in front
+    Enemy* FindTarget(float range);
+    world::Vec SafeDrop(world::Vec p) const;               // nearest solid ground (not a pit, not lava) to x, for drops that fell out of reach
+    void PitDeath(Enemy& e, bool credit);                  // an enemy fell into a pit: if the hero sent it there, it dies at the pit's lip so its drops can be collected
+    bool LineClear(world::Vec a, world::Vec b, float skip = 0) const;   // no solid ground, branch or platform between a and b (skip: ignore the first px)                       // smart auto-aim: locked target, else the nearest enemy in front
     void CycleTarget();
     world::Vec ArrowVel(world::Vec from, float speed, const Enemy* t) const;
     void UpdateBird(Enemy& e, float dt);
@@ -265,7 +331,7 @@ private:
     void DropScroll(world::Vec at, int forceSpell = -1, bool allowUpgrade = false);
     void UpdateClimbs(float dt);
     void SpendStamina(float c);
-    void Notice(const std::string& s, Color c) { msg = s; msgCol = c; msgT = 3.0f; }
+    void Notice(const std::string& s, Color c) { heavyNotice = false; msg = s; msgCol = c; msgT = 3.0f; }
     void DamagePlayer(float dmg, float knockDir);
     void GainXp(int xp);
     void Burst(world::Vec p, Color c, int n, float speed);
@@ -276,7 +342,7 @@ private:
     static constexpr int NSLOT = 3;
     struct SlotInfo { bool used = false; int level = 0, depth = 0, kills = 0; std::string when; };
     SlotInfo slots[NSLOT];
-    int slotSel = 0, slotConfirm = -1; bool slotSaving = false; float slotFlash = 0; State slotReturn = State::Title;
+    int slotSel = 0, slotConfirm = -1, slotDelete = -1; bool slotSaving = false; float slotFlash = 0; State slotReturn = State::Title;
     world::Vec campfire;
     // ---- a fallen adventurer's remains, once per depth, in the lowest spot; F searches them for treasure
     world::Vec remains; bool remainsOk = false, remainsFound = false; float remainsFacing = 1;

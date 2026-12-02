@@ -9,6 +9,73 @@ const Color RUIN_STONE = { 186, 172, 146, 255 }, RUIN_DARK = { 128, 116, 98, 255
 
 static Color StoneVar(Color c, int seed, int k) { return Shade(c, 0.84f + 0.26f * H(seed, k, 401)); }
 
+
+// Dressed limestone with chipped arrises and a granular, stained surface. Built once per chunk.
+// The bevel is real geometry so the existing sun/shadow pass catches the worn edges.
+static void WornStone(MB& mb, Vector3 ctr, Vector3 size, Color col, float rot, int seed) {
+    const float bevel = std::min({size.x, size.y, size.z}) * (0.07f + 0.06f * H(seed, 701));
+    const float half[3] = {size.x * 0.5f, size.y * 0.5f, size.z * 0.5f};
+    auto P = [&](Vector3 v) { return Vector3{ctr.x + v.x * std::cos(rot) + v.z * std::sin(rot), ctr.y + v.y, ctr.z - v.x * std::sin(rot) + v.z * std::cos(rot)}; };
+    auto V = [](int a, float av, int b, float bv, int c, float cv) { Vector3 v{}; float* q = &v.x; q[a]=av; q[b]=bv; q[c]=cv; return v; };
+    auto Tint = [&](Vector3 v) {
+        const float grain = H((int)std::floor((v.x + ctr.x) * 37), (int)std::floor((v.y + ctr.y) * 43), seed);
+        const float stain = FBM((v.x + ctr.x) * 2.8f, (v.y + ctr.y) * 3.1f, seed);
+        Color c = Shade(col, 0.81f + 0.22f * grain + 0.13f * stain);
+        return Mix(c, Color{75, 86, 56, 255}, std::max(0.0f, stain - 0.57f) * 0.55f);
+    };
+    for (int axis=0; axis<3; ++axis) for (int side : {-1,1}) {
+        const int u=(axis+1)%3, v=(axis+2)%3;
+        const int n=(axis==2 && ctr.z > -18) ? 3 : 1;
+        for(int i=0;i<n;++i) for(int j=0;j<n;++j) {
+            const float u0=(half[u]-bevel)*(2.0f*i/n-1), u1=(half[u]-bevel)*(2.0f*(i+1)/n-1);
+            const float v0=(half[v]-bevel)*(2.0f*j/n-1), v1=(half[v]-bevel)*(2.0f*(j+1)/n-1);
+            Vector3 a=V(axis,side*half[axis],u,u0,v,v0), b=V(axis,side*half[axis],u,u1,v,v0), c=V(axis,side*half[axis],u,u1,v,v1), d=V(axis,side*half[axis],u,u0,v,v1);
+            if(side<0) std::swap(b,d);
+            QuadC(mb,P(a),P(b),P(c),P(d),Tint(a),Tint(b),Tint(c),Tint(d));
+        }
+    }
+    for(int a=0;a<3;++a) for(int b=a+1;b<3;++b) {
+        int c=3-a-b;
+        for(int sa : {-1,1}) for(int sb : {-1,1}) {
+            Vector3 v0=V(a,sa*half[a],b,sb*(half[b]-bevel),c,-half[c]+bevel);
+            Vector3 v1=V(a,sa*(half[a]-bevel),b,sb*half[b],c,-half[c]+bevel);
+            Vector3 v2=v1, v3=v0; (&v2.x)[c]=(&v3.x)[c]=half[c]-bevel;
+            Vector3 nn=Vector3CrossProduct(Vector3Subtract(v1,v0),Vector3Subtract(v2,v0));
+            if((&nn.x)[a]*sa+(&nn.x)[b]*sb<0) std::swap(v1,v3);
+            mb.Quad(P(v0),P(v1),P(v2),P(v3),Shade(col,1.03f));
+        }
+    }
+    for(int x : {-1,1}) for(int y : {-1,1}) for(int z : {-1,1}) {
+        Vector3 a={x*half[0],y*(half[1]-bevel),z*(half[2]-bevel)}, b={x*(half[0]-bevel),y*half[1],z*(half[2]-bevel)}, c={x*(half[0]-bevel),y*(half[1]-bevel),z*half[2]};
+        if(x*y*z<0) std::swap(b,c);
+        mb.Tri(P(a),P(b),P(c),Shade(col,0.94f));
+    }
+    // A thin, branching fracture on a few exposed faces; no extra per-frame work.
+    if(ctr.z > -18 && size.y > 0.2f && H(seed,706)<0.23f) {
+        const float x=(H(seed,707)-0.5f)*size.x*0.55f, y=size.y*0.5f-bevel;
+        Vector3 a={x,y,half[2]+0.002f}, b={x+size.x*0.08f,y-size.y*0.38f,half[2]+0.003f}, c={x-size.x*0.02f,y-size.y*0.7f,half[2]+0.002f};
+        Vector3 aw=a,bw=b,cw=c; aw.x+=0.009f; bw.x+=0.008f; cw.x+=0.003f;
+        mb.Quad(P(a),P(aw),P(bw),P(b),Shade(col,0.43f));
+        mb.Quad(P(b),P(bw),P(cw),P(c),Shade(col,0.48f));
+    }
+}
+
+static void FlutedDrum(MB& mb, Vector3 b, float r, float height, Color col, int seed, bool broken=false) {
+    const int n=48;
+    Vector3 crown={b.x,b.y+height*0.94f,b.z};
+    for(int i=0;i<n;++i) {
+        auto P=[&](int k,bool top) {
+            float a=2*PI*k/n, rr=r*(k%3==1 ? 0.91f : 1.0f)*(top?0.99f:1.0f);
+            float y=top?height:0;
+            if(top && broken) y*=0.72f+0.28f*H(seed,k/3,710);
+            return Vector3{b.x+rr*std::cos(a),b.y+y,b.z+rr*std::sin(a)};
+        };
+        Color c=Shade(col,(i%3==1?0.77f:0.97f)+0.06f*H(seed,i));
+        mb.Quad(P(i,false),P(i,true),P((i+1)%n,true),P((i+1)%n,false),c);
+        if(broken) mb.Tri(P(i,true),crown,P((i+1)%n,true),Shade(col,0.73f+0.2f*H(seed,i,711)));
+    }
+}
+
 // a fluted column: plinth, base moulding, stacked drums (broken ones end in a jagged stump), capital and abacus
 void RuinColumn(MB& mb, Vector3 b, float h, float r, bool broken, int seed, Color c) {
     mb.BoxAt({ b.x, b.y + 0.12f, b.z }, { 2.5f * r, 0.26f, 2.5f * r }, StoneVar(c, seed, 1), 0.1f * (H(seed, 2) - 0.5f));
@@ -20,11 +87,10 @@ void RuinColumn(MB& mb, Vector3 b, float h, float r, bool broken, int seed, Colo
         float dh = shaftH / drums, rr = r * (1.0f - 0.08f * (y - b.y) / std::max(1.0f, h));
         float off = broken ? 0.03f * (H(seed, i, 5) - 0.5f) * i : 0.0f;
         if (broken && i == drums - 1) {                                  // the broken top: a short drum and a jagged stump
-            mb.Prism({ b.x + off, y, b.z }, rr, rr * 0.98f, dh * 0.45f, 16, StoneVar(c, seed, 10 + i));
-            mb.Cone({ b.x + off, y + dh * 0.45f, b.z }, rr * 0.98f, dh * (0.25f + 0.3f * H(seed, 7)), 8, StoneVar(c, seed, 30), 255, seed);
+            FlutedDrum(mb, { b.x + off, y, b.z }, rr, dh * 0.85f, StoneVar(c, seed, 10 + i), seed, true);
             break;
         }
-        mb.Prism({ b.x + off, y, b.z }, rr, rr * 0.99f, dh - 0.015f, 16, StoneVar(c, seed, 10 + i));
+        FlutedDrum(mb, { b.x + off, y, b.z }, rr, dh - 0.015f, StoneVar(c, seed, 10 + i), seed + i);
         y += dh;
     }
     if (!broken) {
@@ -32,6 +98,24 @@ void RuinColumn(MB& mb, Vector3 b, float h, float r, bool broken, int seed, Colo
         mb.BoxAt({ b.x, y + 0.32f, b.z }, { 2.9f * r, 0.17f, 2.9f * r }, StoneVar(c, seed, 41));
     }
     if (H(seed, 50) < 0.6f) mb.Blob({ b.x + r * 0.5f, b.y + 0.5f + 0.4f * H(seed, 51), b.z + r * 0.7f }, { r * 0.6f, 0.18f, r * 0.4f }, RUIN_MOSS, 255, seed, 3, 6);
+}
+
+
+// A continuous elliptical arch of radial wedge stones, including the soffit and mortar joints.
+void RuinArch(MB& mb, Vector3 spring, float rx, float ry, float thick, int seed, Color c) {
+    const int count=17;
+    for(int i=0;i<count;++i) {
+        const float a0=PI*i/count+0.004f, a1=PI*(i+1)/count-0.004f;
+        auto P=[&](float a,float band,float z) { return Vector3{spring.x+std::cos(a)*(rx+band),spring.y+std::sin(a)*(ry+band),spring.z+z}; };
+        float z=thick*0.5f, w=0.25f;
+        Color cc=StoneVar(c,seed,i+900);
+        mb.Quad(P(a0,0,z),P(a0,w,z),P(a1,w,z),P(a1,0,z),cc);
+        mb.Quad(P(a1,0,-z),P(a1,w,-z),P(a0,w,-z),P(a0,0,-z),cc);
+        mb.Quad(P(a0,0,-z),P(a0,0,z),P(a1,0,z),P(a1,0,-z),Shade(cc,0.7f));
+        mb.Quad(P(a1,w,-z),P(a1,w,z),P(a0,w,z),P(a0,w,-z),Shade(cc,1.02f));
+        mb.Quad(P(a0,0,-z),P(a0,w,-z),P(a0,w,z),P(a0,0,z),Shade(cc,0.8f));
+        mb.Quad(P(a1,0,z),P(a1,w,z),P(a1,w,-z),P(a1,0,-z),Shade(cc,0.8f));
+    }
 }
 
 // a stone wall of staggered courses along `rotY`, with arched openings and a broken, ragged top
@@ -57,18 +141,24 @@ void RuinWall(MB& mb, Vector3 b, float len, float h, float thick, int arches, fl
             const int k = row * 97 + (int)(s * 10);
             Color cc = StoneVar(c, seed, k);
             if (y < 0.9f && H(seed, k, 6) < 0.3f) cc = Mix(cc, RUIN_MOSS, 0.45f);
-            mb.BoxAt({ p.x, p.y + y, p.z }, { s1 - s0 - 0.025f, course - 0.025f, thick * (0.94f + 0.08f * H(seed, k, 7)) }, cc, rotY);
+            WornStone(mb, { p.x, p.y + y, p.z }, { s1 - s0 - 0.018f, course - 0.018f, thick * (0.92f + 0.14f * H(seed, k, 7)) }, cc, rotY, seed + k);
         }
     }
     for (int k = 0; k < arches; ++k) {                                  // voussoirs round each arch
         const float cx = len * (k + 0.5f) / arches, hw = std::min(0.75f, len / arches * 0.32f), spring = 1.55f;
         if (spring + hw > TopAt(cx) + 0.2f) continue;
-        for (int i = 0; i <= 6; ++i) {
-            const float a = PI * i / 6;
-            const float s = cx + std::cos(a) * (hw + 0.12f), y = spring + std::sin(a) * (hw + 0.12f);
-            const Vector3 p = Vector3Add(b, Vector3Scale(ax, s));
-            Matrix m = MatrixMultiply(MatrixMultiply(MatrixMultiply(MatrixScale(0.26f, 0.2f, thick * 1.06f), MatrixRotateZ(a - PI / 2)), MatrixRotateY(rotY)), MatrixTranslate(p.x, p.y + y, p.z));
-            mb.BoxM(m, StoneVar(c, seed, 300 + i));
+        for (int i = 0; i < 13; ++i) {
+            const float a0=PI*i/13+0.009f, a1=PI*(i+1)/13-0.009f;
+            auto P=[&](float a,float r,float z) {
+                Vector3 q=Vector3Add(b,Vector3Scale(ax,cx+std::cos(a)*r));
+                return Vector3{q.x+std::sin(rotY)*z,b.y+spring+std::sin(a)*r,q.z+std::cos(rotY)*z};
+            };
+            float inner=hw+0.015f, outer=hw+0.28f;
+            Color cc=StoneVar(c,seed,300+i);
+            mb.Quad(P(a0,inner,thick*0.55f),P(a0,outer,thick*0.55f),P(a1,outer,thick*0.55f),P(a1,inner,thick*0.55f),cc);
+            mb.Quad(P(a1,inner,-thick*0.55f),P(a1,outer,-thick*0.55f),P(a0,outer,-thick*0.55f),P(a0,inner,-thick*0.55f),cc);
+            mb.Quad(P(a0,inner,-thick*0.55f),P(a0,inner,thick*0.55f),P(a1,inner,thick*0.55f),P(a1,inner,-thick*0.55f),Shade(cc,0.72f));
+            mb.Quad(P(a1,outer,-thick*0.55f),P(a1,outer,thick*0.55f),P(a0,outer,thick*0.55f),P(a0,outer,-thick*0.55f),Shade(cc,1.05f));
         }
     }
 }
@@ -80,19 +170,26 @@ void RuinBuilding(MB& mb, Vector3 b, float w, float d, float h, int seed, Color 
     RuinWall(mb, { b.x - w / 2, b.y, b.z - d / 2 }, w, h * 1.08f, t, std::max(1, (int)(w / 2.2f)), 0, seed + 1, c);
     RuinWall(mb, { b.x - w / 2, b.y, b.z + d / 2 }, d, h * 0.95f, t, 1, PI / 2, seed + 2, c);
     RuinWall(mb, { b.x + w / 2, b.y, b.z + d / 2 }, d, h * 1.02f, t, 1, PI / 2, seed + 3, c);
+    for(int side : {-1,1}) {
+        const float x=b.x+side*w*0.5f, ph=h*(0.65f+0.18f*H(seed,side,730));
+        for(float y=0;y<ph;y+=0.46f)
+            WornStone(mb,{x,b.y+y+0.22f,b.z+d*0.5f+0.12f},{0.52f,0.43f,0.55f},StoneVar(c,seed,(int)(y*31)),0,seed+(int)(y*41)+side);
+        WornStone(mb,{x,b.y+ph,b.z+d*0.5f+0.14f},{0.68f,0.16f,0.68f},Shade(c,1.04f),0,seed+side);
+    }
+    if(b.z > -18) for(int vine=0;vine<3;++vine) {
+        float x=b.x-w*0.48f+w*0.94f*H(seed,vine,731), y=b.y+h*(0.4f+0.22f*H(seed,vine,732));
+        float len=0.9f+1.6f*H(seed,vine,733), z=b.z+d*0.5f+0.23f;
+        std::vector<Vector3> pts;
+        for(int i=0;i<7;++i) pts.push_back({x+0.12f*std::sin(i*1.1f+vine),y-len*i/6,z+0.025f*i});
+        Tube(mb,pts,{0.018f,0.017f,0.014f,0.012f,0.01f,0.008f,0.004f},4,{72,74,43,255},0);
+        for(int i=0;i<12;++i) {
+            Vector3 q=pts[i/2]; q.x+=(i%2?1:-1)*(0.07f+0.08f*H(seed,i,734));
+            q.y-=0.08f*H(seed,i,735); q.z+=0.035f;
+            mb.Blob(q,{0.10f,0.065f,0.045f},Shade(RUIN_MOSS,0.65f+0.4f*H(seed,i,736)),215,seed+i,3,5);
+        }
+    }
     for (int i = 0; i < 4; ++i)                                            // fallen blocks round it
         mb.BoxAt({ b.x + (H(seed, i, 60) - 0.5f) * (w + 1.5f), b.y + 0.15f, b.z + d / 2 + 0.3f + 0.6f * H(seed, i, 61) }, { 0.55f, 0.3f, 0.4f }, StoneVar(c, seed, 400 + i), 6.28f * H(seed, i, 62));
-}
-
-// a slender dark cypress, the trees of the old city
-void Cypress(MB& mb, Vector3 b, float h, int seed) {
-    mb.Prism(b, 0.09f, 0.06f, h * 0.2f, 6, { 84, 64, 46, 255 });
-    const Color dk = { 34, 62, 40, 255 };
-    for (int i = 0; i < 4; ++i) {
-        float u = i / 4.0f;
-        mb.Blob({ b.x + 0.05f * (H(seed, i) - 0.5f), b.y + h * (0.28f + 0.5f * u), b.z }, { h * (0.13f - 0.025f * i), h * 0.26f, h * (0.13f - 0.025f * i) }, Shade(dk, 0.85f + 0.3f * H(seed, i, 2)), 200, seed + i, 4, 8);
-    }
-    mb.Cone({ b.x, b.y + h * 0.82f, b.z }, h * 0.06f, h * 0.2f, 7, dk, 160, seed);
 }
 
 // a cut stone block / fallen column drum lying in the grass
@@ -120,26 +217,11 @@ void RuinLedge(MB& mb, float xa, float xb, float top, int seed, const std::funct
     }
 }
 
-// flagstones paving the street over the top surface of a column (x0..x0+1), z band zA..zB
-void Flagstones(MB& mb, float x0, float top, float zA, float zB, int seed) {
-    for (float z = zA; z < zB - 0.1f; z += 0.5f)
-        for (int i = 0; i < 2; ++i) {
-            const int k = (int)(z * 10) * 7 + i;
-            if (H(seed, k, 80) < 0.12f) continue;                         // a missing stone: grass shows through
-            const float off = ((int)(z * 2) % 2) * 0.25f;
-            const float xa = x0 + i * 0.5f + off, w = 0.47f - 0.06f * H(seed, k, 81);
-            const float zz = std::min(zB - 0.05f, z + 0.47f);
-            const float wear = H(seed, k, 85);
-            Color c = Shade(Mix({ 150, 138, 116, 255 }, { 112, 104, 92, 255 }, wear), 0.78f + 0.28f * H(seed, k, 86));
-            if (H(seed, k, 82) < 0.18f) c = Mix(c, RUIN_MOSS, 0.45f);
-            mb.BoxAt({ xa + 0.25f, top + 0.01f - 0.035f * H(seed, k, 83), (z + zz) * 0.5f }, { w, 0.06f, zz - z - 0.05f }, c, 0.1f * (H(seed, k, 84) - 0.5f));
-        }
-}
-
 // a sarcophagus with a carved lid
 void Sarcophagus(MB& mb, Vector3 p, float rotY, int seed) {
-    mb.BoxAt({ p.x, p.y + 0.32f, p.z }, { 1.6f, 0.64f, 0.72f }, StoneVar(CRYPT_STONE, seed, 1), rotY);
-    mb.BoxAt({ p.x, p.y + 0.7f, p.z }, { 1.7f, 0.14f, 0.8f }, StoneVar(CRYPT_STONE, seed, 2), rotY + 0.03f * (H(seed, 3) - 0.5f));
+    WornStone(mb, { p.x, p.y + 0.32f, p.z }, { 1.6f, 0.64f, 0.72f }, StoneVar(CRYPT_STONE, seed, 1), rotY, seed);
+    WornStone(mb, {p.x,p.y+0.08f,p.z}, {1.74f,0.16f,0.84f}, Shade(CRYPT_STONE,0.74f),rotY,seed+3);
+    WornStone(mb, { p.x, p.y + 0.7f, p.z }, { 1.7f, 0.14f, 0.8f }, StoneVar(CRYPT_STONE, seed, 2), rotY + 0.03f * (H(seed, 3) - 0.5f), seed+2);
     mb.Blob({ p.x, p.y + 0.82f, p.z }, { 0.55f, 0.09f, 0.2f }, Shade(CRYPT_STONE, 1.05f), 255, seed, 3, 6);     // the effigy
     mb.Blob({ p.x + 0.62f * std::cos(rotY), p.y + 0.82f, p.z - 0.62f * std::sin(rotY) }, { 0.12f, 0.1f, 0.12f }, Shade(CRYPT_STONE, 1.05f), 255, seed + 1, 3, 6);
 }
@@ -268,16 +350,16 @@ void Renderer::BuildStairShaft(MB& mb, const world::Level& L) {
 
 // depth 8 start: the passage down from the temple doorway, daylight behind at the top of the slope
 void Renderer::BuildPassageTop(MB& mb, const world::Level& L) {
-    const float y0 = (float)(L.h - L.surf[0]);
-    for (int k = 0; k < 2; ++k) mb.BoxAt({ 0.25f + 2.9f * k, y0 + 1.8f - 0.5f * k, -1.4f }, { 0.5f, 3.6f, 0.7f }, StoneVar(CRYPT_STONE, 3, k));
-    mb.BoxAt({ 1.6f, y0 + 3.75f, -1.4f }, { 3.6f, 0.4f, 0.8f }, StoneVar(CRYPT_STONE, 3, 5));
-    doorGlows.push_back({ 0.3f, y0 + 1.6f, -1.0f });
-    torches.push_back({ { 3.2f, y0 + 1.6f, -1.0f }, 0.9f });
+    const float ax = (float)L.apron, y0 = (float)(L.h - L.surf[L.apron]);
+    for (int k = 0; k < 2; ++k) mb.BoxAt({ ax + 0.25f + 2.9f * k, y0 + 1.8f - 0.5f * k, -1.4f }, { 0.5f, 3.6f, 0.7f }, StoneVar(CRYPT_STONE, 3, k));
+    mb.BoxAt({ ax + 1.6f, y0 + 3.75f, -1.4f }, { 3.6f, 0.4f, 0.8f }, StoneVar(CRYPT_STONE, 3, 5));
+    doorGlows.push_back({ ax + 0.3f, y0 + 1.6f, -1.0f });
+    torches.push_back({ { ax + 3.2f, y0 + 1.6f, -1.0f }, 0.9f });
 }
 
 // depth 9 start: the top of the broken stairwell the hero climbed out of
 void Renderer::BuildStairwellTop(MB& mb, const world::Level& L) {
-    const float y0 = (float)(L.h - L.surf[1]), cx = 1.4f, cz = -2.4f;
+    const float y0 = (float)(L.h - L.surf[L.apron + 1]), cx = L.apron + 1.4f, cz = -2.4f;
     for (int i = 0; i < 16; ++i) {
         const float a = 6.2832f * i / 16;
         if (i >= 4 && i <= 6) continue;                                        // the gap the hero came out of

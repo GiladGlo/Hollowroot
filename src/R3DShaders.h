@@ -4,26 +4,48 @@ namespace {
 // ------------------------------------------------------------------ shaders (embedded, GLSL 330)
 
 const char* LIT_VS = R"(#version 330
-in vec3 vertexPosition; in vec3 vertexNormal; in vec4 vertexColor; in vec2 vertexTexCoord;
+in vec3 vertexPosition;
+in vec4 vertexTangent;
+uniform float surfaceDetail; in vec3 vertexNormal; in vec4 vertexColor; in vec2 vertexTexCoord;
 uniform mat4 matModel; uniform mat4 matNormal; uniform mat4 matView; uniform mat4 matProjection;
 uniform float uTime;
-out vec3 fragPos; out vec3 fragNormal; out vec4 fragColor; out vec2 fragTexCoord;
+out vec3 fragPos; out vec3 fragNormal; out vec4 fragColor; out vec2 fragTexCoord; out vec3 objectPos;
+
+uniform float uBridgeOn; uniform vec2 uBridgeSpan;
+uniform vec4 uBridgeLoads[8]; uniform float uBridgeClock; uniform float uBridgeSway;
+vec2 BridgeWarp(float x) {
+    if(x<=uBridgeSpan.x||x>=uBridgeSpan.y)return vec2(0);
+    float u=(x-uBridgeSpan.x)/(uBridgeSpan.y-uBridgeSpan.x);
+    float envelope=sin(3.141592654*u);envelope*=envelope;
+    float load=0;
+    for(int i=0;i<8;++i){float q=(x-uBridgeLoads[i].x)/max(0.001,uBridgeLoads[i].z);load+=uBridgeLoads[i].y*exp(-q*q);}
+    return vec2(-envelope*clamp(0.028+load,0.005,0.135),envelope*(uBridgeSway+0.003*sin(uBridgeClock*1.1+u*6.283185308)));
+}
+
 void main() {
     vec4 wp = matModel * vec4(vertexPosition, 1.0);
     float sway = 1.0 - vertexColor.a;                       // vertex alpha < 1 marks foliage that moves in the wind
-    if (sway > 0.0) {
+    if (uBridgeOn<0.5 && sway > 0.0) {
         wp.x += sin(uTime * 1.7 + wp.x * 0.45 + wp.z * 0.3) * 0.10 * sway;
         wp.z += cos(uTime * 1.3 + wp.x * 0.35) * 0.05 * sway;
     }
+    vec3 normal=normalize(mat3(matNormal)*vertexNormal);
+    if(uBridgeOn>0.5) {
+        vec2 displacement=BridgeWarp(wp.x)*vertexColor.a;
+        vec2 slope=(BridgeWarp(wp.x+0.005)-BridgeWarp(wp.x-0.005))/0.01*vertexColor.a;
+        wp.y+=displacement.x;wp.z+=displacement.y;
+        normal=normalize(vec3(normal.x-normal.y*slope.x-normal.z*slope.y,normal.y,normal.z));
+    }
     fragPos = wp.xyz;
-    fragNormal = normalize(mat3(matNormal) * vertexNormal);
+    objectPos = surfaceDetail>3.5 && vertexTangent.w>0.5 ? vertexTangent.xyz : vertexPosition;
+    fragNormal = normal;
     fragColor = vertexColor;
     fragTexCoord = vertexTexCoord;
     gl_Position = matProjection * matView * wp;
 })";
 
 const char* LIT_FS = R"(#version 330
-in vec3 fragPos; in vec3 fragNormal; in vec4 fragColor; in vec2 fragTexCoord;
+in vec3 fragPos; in vec3 fragNormal; in vec4 fragColor; in vec2 fragTexCoord; in vec3 objectPos;
 uniform sampler2D texture0; uniform vec4 colDiffuse;
 uniform vec3 sunDir; uniform vec3 sunColor; uniform vec3 skyAmb; uniform vec3 groundAmb;
 uniform vec3 viewPos; uniform vec3 fogColor; uniform float fogNear; uniform float fogFar;
@@ -31,6 +53,9 @@ uniform mat4 lightVP; uniform sampler2D shadowMap; uniform float shadowTexel;
 uniform int numLights; uniform vec4 lightPos[16]; uniform vec4 lightCol[16];
 uniform float emissive;
 uniform float surfaceGloss;
+uniform float surfaceWater;
+uniform float enemyFill;
+uniform float mineralGlow;
 uniform float surfaceDetail; uniform float surfaceFur; uniform sampler2D texture2;
 out vec4 finalColor;
 float Shadow(vec3 n) {
@@ -46,12 +71,17 @@ float Shadow(vec3 n) {
 }
 void main() {
     vec4 albedo = texture(texture0, fragTexCoord);
+    vec3 materialPos=surfaceDetail>2.5?objectPos:fragPos;
+    // Fine body scales and short fur keep their physical size on the new anatomy.
+    if(surfaceDetail>5.5)materialPos*=4.0;
+    else if(surfaceDetail>4.5)materialPos*=3.0;
+    else if(surfaceDetail>3.5)materialPos*=8.0;
     vec3 blendWeights = pow(abs(normalize(fragNormal)), vec3(4.0));
     blendWeights /= max(blendWeights.x + blendWeights.y + blendWeights.z, 0.001);
     if (surfaceDetail > 1.5) {
-        albedo = texture(texture0, fragPos.yz * 0.8) * blendWeights.x
-               + texture(texture0, fragPos.xz * 0.8) * blendWeights.y
-               + texture(texture0, fragPos.xy * 0.8) * blendWeights.z;
+        albedo = texture(texture0, materialPos.yz * 0.8) * blendWeights.x
+               + texture(texture0, materialPos.xz * 0.8) * blendWeights.y
+               + texture(texture0, materialPos.xy * 0.8) * blendWeights.z;
     }
     if (albedo.a < 0.35) discard;
     vec3 base = fragColor.rgb * colDiffuse.rgb * albedo.rgb;
@@ -64,7 +94,7 @@ void main() {
     vec3 n = normalize(fragNormal);
     float roughness = 1.0;
     if (surfaceDetail > 1.5) {
-        vec4 x = texture(texture2, fragPos.yz * 0.8), y = texture(texture2, fragPos.xz * 0.8), z = texture(texture2, fragPos.xy * 0.8);
+        vec4 x = texture(texture2, materialPos.yz * 0.8), y = texture(texture2, materialPos.xz * 0.8), z = texture(texture2, materialPos.xy * 0.8);
         vec2 nx = (x.xy * 2.0 - 1.0), ny = (y.xy * 2.0 - 1.0), nz = (z.xy * 2.0 - 1.0);
         vec3 grain = vec3(0, nx.x, nx.y) * blendWeights.x + vec3(ny.x, 0, ny.y) * blendWeights.y + vec3(nz.x, nz.y, 0) * blendWeights.z;
         n = normalize(n + grain * 0.65);
@@ -88,6 +118,7 @@ void main() {
         float att = clamp(1.0 - l / lightPos[i].w, 0.0, 1.0);
         light += lightCol[i].rgb * lightCol[i].a * att * att * (0.35 + 0.65 * max(dot(n, d / max(l, 0.001)), 0.0));
     }
+    light += vec3(0.78, 0.85, 0.95) * enemyFill;
     if (surfaceFur > 0.0) light = max(light, vec3(0.34, 0.31, 0.26));
     vec3 v = normalize(viewPos - fragPos);
     float rim = pow(1.0 - max(dot(n, v), 0.0), 3.0);
@@ -103,6 +134,18 @@ void main() {
         }
         col += sheen * surfaceGloss * (1.0 - 0.75 * roughness) * 0.7;
     }
+    if(surfaceWater>0.5) {
+        float fresnel=pow(1.0-max(dot(n,v),0.0),5.0);
+        vec3 reflected=reflect(-v,n);
+        vec3 environment=mix(groundAmb,skyAmb,clamp(reflected.y*0.5+0.5,0.0,1.0));
+        col=mix(col,environment*0.65+fogColor*0.12,0.20+fresnel*0.45);
+    }
+    if(mineralGlow>0.0) {
+        // Milky quartz retains its lighting and hard facet reflections under its inner glow.
+        vec3 reflected=reflect(-v,n);
+        vec3 environment=mix(groundAmb,skyAmb,clamp(reflected.y*0.5+0.5,0.0,1.0));
+        col+=base*mineralGlow+environment*(0.10+0.32*pow(1.0-max(dot(n,v),0.0),4.0));
+    }
     col += base * surfaceFur * pow(1.0 - abs(dot(n, v)), 2.0) * 0.12;
     float low = clamp((1.5 - fragPos.y) / 8.0, 0.0, 1.0);       // depth darkening for pits / underground
     col *= 1.0 - low * 0.7;
@@ -114,10 +157,23 @@ void main() {
 const char* DEPTH_VS = R"(#version 330
 in vec3 vertexPosition; in vec4 vertexColor;
 uniform mat4 matModel; uniform mat4 matView; uniform mat4 matProjection; uniform float uTime;
+
+uniform float uBridgeOn; uniform vec2 uBridgeSpan;
+uniform vec4 uBridgeLoads[8]; uniform float uBridgeClock; uniform float uBridgeSway;
+vec2 BridgeWarp(float x) {
+    if(x<=uBridgeSpan.x||x>=uBridgeSpan.y)return vec2(0);
+    float u=(x-uBridgeSpan.x)/(uBridgeSpan.y-uBridgeSpan.x);
+    float envelope=sin(3.141592654*u);envelope*=envelope;
+    float load=0;
+    for(int i=0;i<8;++i){float q=(x-uBridgeLoads[i].x)/max(0.001,uBridgeLoads[i].z);load+=uBridgeLoads[i].y*exp(-q*q);}
+    return vec2(-envelope*clamp(0.028+load,0.005,0.135),envelope*(uBridgeSway+0.003*sin(uBridgeClock*1.1+u*6.283185308)));
+}
+
 void main() {
     vec4 wp = matModel * vec4(vertexPosition, 1.0);
     float sway = 1.0 - vertexColor.a;
-    if (sway > 0.0) wp.x += sin(uTime * 1.7 + wp.x * 0.45 + wp.z * 0.3) * 0.10 * sway;
+    if (uBridgeOn<0.5 && sway > 0.0) wp.x += sin(uTime * 1.7 + wp.x * 0.45 + wp.z * 0.3) * 0.10 * sway;
+    if(uBridgeOn>0.5){vec2 d=BridgeWarp(wp.x)*vertexColor.a;wp.y+=d.x;wp.z+=d.y;}
     gl_Position = matProjection * matView * wp;
 })";
 
@@ -151,11 +207,12 @@ void main() {
 }
 )";
 
-const char* POST_FS = R"(#version 330
+const char* POST_FS = R"(
 in vec2 fragTexCoord;
 uniform sampler2D texture0; uniform sampler2D depthTex;
 uniform vec2 texel; uniform float focus; uniform float nearP; uniform float farP; uniform float blurPx;
 uniform vec2 sunUV; uniform vec3 rayCol; uniform float rayStrength;
+// postSamples is a compile-time constant for each quality variant.
 uniform int hazeN; uniform vec4 haze[6]; uniform float ptime;
 uniform float frostAmt;
 uniform mat4 VP; uniform mat4 invVP; uniform vec3 camPos; uniform vec3 sunL; uniform vec3 skyC; uniform int rtOn;
@@ -163,7 +220,7 @@ out vec4 finalColor;
 vec3 WPos(vec2 t) { vec4 w = invVP * vec4(t * 2.0 - 1.0, texture(depthTex, t).r * 2.0 - 1.0, 1.0); return w.xyz / w.w; }
 vec3 Proj(vec3 p) { vec4 c = VP * vec4(p, 1.0); return vec3(c.xy / c.w * 0.5 + 0.5, c.z / c.w * 0.5 + 0.5); }
 float Lin(float d) { float z = d * 2.0 - 1.0; return 2.0 * nearP * farP / (farP + nearP - z * (farP - nearP)); }
-float CoC(float z) { return max(smoothstep(focus + 3.0, focus + 40.0, z) * 0.85, smoothstep(focus - 2.0, focus - 6.5, z)); }
+float CoC(float z) { return max(smoothstep(focus + 3.0, focus + 40.0, z) * 0.85, (1.0 - smoothstep(focus - 6.5, focus - 2.0, z))); }
 // box-filtered downscale of the supersampled scene: 4 bilinear taps across this screen pixel's footprint
 vec3 Down(vec2 uv) {
     vec2 o = texel * 0.25;
@@ -192,8 +249,8 @@ void main() {
     // depth of field: tilt-shift diorama look, foreground blur may spill over sharp background
     vec3 c = Down(uv), acc = c;
     float tw = 1.0;
-    for (int i = 0; i < 48; i++) {
-        float a = float(i) * 2.39996, r = sqrt((float(i) + 0.5) / 48.0);
+    for (int i = 0; i < postSamples; i++) {
+        float a = float(i) * 2.39996, r = sqrt((float(i) + 0.5) / float(postSamples));
         vec2 suv = uv + vec2(cos(a), sin(a)) * r * blurPx * texel;
         float sz = Lin(texture(depthTex, suv).r), sc = CoC(sz);
         float reach = sz < z ? sc : min(sc, coc);
@@ -259,22 +316,24 @@ void main() {
     }
     // bloom
     vec3 bloom = vec3(0.0); float bt = 0.0;
-    for (int i = 0; i < 48; i++) {
-        float a = float(i) * 2.39996, r = sqrt(float(i) + 0.5);
+    for (int i = 0; i < postSamples; i++) {
+        float a = float(i) * 2.39996, r = sqrt((float(i) + 0.5) * (48.0 / float(postSamples)));
         float w = 1.0 / (1.0 + r * 0.45);
         bloom += Bright(uv + vec2(cos(a), sin(a)) * r * texel * 4.5) * w; bt += w;
     }
     c += bloom / bt * 1.1;
     // god rays: march toward the sun through the sky mask (depth == far)
-    vec2 st = (sunUV - uv) / 28.0, p = uv;
-    float rays = 0.0, decay = 1.0;
-    for (int i = 0; i < 28; i++) {
-        p += st;
-        rays += step(0.99999, texture(depthTex, clamp(p, 0.0, 1.0)).r) * decay;
-        decay *= 0.95;
+    if (rayStrength > 0.0) {
+        vec2 st = (sunUV - uv) / 28.0, p = uv;
+        float rays = 0.0, decay = 1.0;
+        for (int i = 0; i < 28; i++) {
+            p += st;
+            rays += step(0.99999, texture(depthTex, clamp(p, 0.0, 1.0)).r) * decay;
+            decay *= 0.95;
+        }
+        float sunDist = length((uv - sunUV) * vec2(texel.y / texel.x, 1.0));
+        c += rayCol * (rays / 28.0) * rayStrength * (1.0 - smoothstep(0.0, 1.2, sunDist));
     }
-    float sunDist = length((uv - sunUV) * vec2(texel.y / texel.x, 1.0));
-    c += rayCol * (rays / 28.0) * rayStrength * (1.0 - smoothstep(0.0, 1.2, sunDist));
     // grade + vignette
     float luma = dot(c, vec3(0.299, 0.587, 0.114));
     c = mix(vec3(luma), c, 1.15);

@@ -264,12 +264,39 @@ bool Validate(const Level& L, const char** why) {
     return true;
 }
 
+// The road carries on to the left of the start: N columns of plain ground at the start's height are added in front of
+// the map (scenery only - MoveAndCollide walls off x < apron; the renderer puts a barrier there). Everything shifts right.
+static void AddApron(Level& L, int N) {
+    int row = -1;
+    for (int c = 0; c < L.w && row < 0; ++c) row = L.surf[c];
+    const int W = L.w + N;
+    std::vector<uint8_t> t((size_t)W * L.h, Empty);
+    for (int y = 0; y < L.h; ++y) {
+        for (int x = 0; x < N; ++x) t[(size_t)y * W + x] = y >= row ? Solid : Empty;
+        for (int x = 0; x < L.w; ++x) t[(size_t)y * W + N + x] = L.tiles[(size_t)y * L.w + x];
+    }
+    L.tiles.swap(t);
+    std::vector<int> s(N, row); s.insert(s.end(), L.surf.begin(), L.surf.end()); L.surf.swap(s);
+    const float dx = N * (float)TILE;
+    for (auto& p : L.spawns) p.x += dx;
+    for (auto& d : L.decor) d.x += dx;
+    for (auto& c : L.climbs) { c.cx += N; c.cache.x += dx; }
+    for (auto& c : L.crumbles) { c.x0 += N; c.x1 += N; }
+    for (auto& v : L.lava) { v.x0 += N; v.x1 += N; }
+    for (auto& b : L.bridges) { b.x0 += N; b.x1 += N; }
+    if (L.lair.on) { L.lair.x0 += N; L.lair.x1 += N; }
+    L.start.x += dx; L.exit.x += dx;
+    if (L.exitKind) { L.featX += N; L.featX1 += N; }
+    L.w = W; L.apron = N;
+}
+
 Level Generate(uint32_t seed, int depth) {
     Level L;
     for (uint32_t attempt = 0; attempt < 50; ++attempt) {
         L = TryGenerate(seed + attempt * 7919u, depth);
-        if (Validate(L)) return L;
+        if (Validate(L)) { AddApron(L, APRON); return L; }
     }
+    AddApron(L, APRON);
     return L;
 }
 
@@ -279,8 +306,9 @@ constexpr float PLANK = 9.0f;
 
 void MoveAndCollide(const Level& L, Box& b, Vec& v, float dt, bool& onGround, bool dropThrough, bool shoulderPlanks) {
     const float T = (float)TILE;
+    auto At = [&](int tx, int ty) -> uint8_t { return tx < L.apron ? (uint8_t)Solid : L.At(tx, ty); };   // the start barrier walls off the scenery apron
     auto Blocks = [&](int tx, int ty, float top, float bottom) {         // does tile block the vertical span [top, bottom)?
-        uint8_t t = L.At(tx, ty);
+        uint8_t t = At(tx, ty);
         if (t == Solid) return true;
         if (t == Platform) return !dropThrough && !shoulderPlanks && !L.IsBridge(tx, ty) && top < ty * T + PLANK && bottom > ty * T;
         return false;
@@ -300,7 +328,7 @@ void MoveAndCollide(const Level& L, Box& b, Vec& v, float dt, bool& onGround, bo
     if (v.y > 0) {
         int ty = (int)std::floor((b.y + b.h - 0.01f) / T);
         for (int tx = tx0; tx <= tx1; ++tx) {
-            uint8_t t = L.At(tx, ty);
+            uint8_t t = At(tx, ty);
             if (t == Solid || (t == Platform && !dropThrough && b.y + b.h - v.y * dt <= ty * T + PLANK)) {
                 b.y = ty * T - b.h; v.y = 0; onGround = true; break;
             }
@@ -308,7 +336,7 @@ void MoveAndCollide(const Level& L, Box& b, Vec& v, float dt, bool& onGround, bo
     } else if (v.y < 0) {
         int ty = (int)std::floor(b.y / T);
         for (int tx = tx0; tx <= tx1; ++tx) {
-            uint8_t t = L.At(tx, ty);
+            uint8_t t = At(tx, ty);
             if (t == Solid) { b.y = (ty + 1) * T; v.y = 0; break; }
             if (t == Platform && !dropThrough && !L.IsBridge(tx, ty) && b.y < ty * T + PLANK) { b.y = ty * T + PLANK; v.y = 0; break; }   // head hits the planks (bridges: jump through from below)
         }

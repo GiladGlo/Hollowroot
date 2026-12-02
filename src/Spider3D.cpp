@@ -127,6 +127,8 @@ void Renderer::BuildSpiderModels() {
 }
 
 void Renderer::DrawSpider(const Game& g, const Enemy& e, CreatureAnim& s, float sink, float deadT) {
+    const bool ruins=world::Ruins(g.depth);
+    if(ruins&&!shadowPass){float fill=0.19f;SetShaderValue(lit,locEnemyFill,&fill,SHADER_UNIFORM_FLOAT);}
     const int form = std::clamp(e.form, 0, 2);
     const SpiderPalette& p = palettes[form];
     const bool dead = deadT >= 0, held = e.freezeT > 0 || e.stunT > 0;
@@ -161,12 +163,13 @@ void Renderer::DrawSpider(const Game& g, const Enemy& e, CreatureAnim& s, float 
     const float breath = dead || held ? 1.0f : 1 + 0.012f * std::sin(g.time * 2.2f + e.uid);
     const float bodyBob = !dead && s.cur == 1 ? 0.008f * std::sin(s.t * 20) : 0;
     const Vector3 abdomen = { -0.25f, 0.38f + bodyBob, 0 };
-    Gloss(0.26f); Detail(1);
+    Gloss(ruins?0.10f:0.26f); Detail(1);
     Ell(spiderAbdomen[form], abdomen, { 0.40f * breath, 0.28f * breath, 0.31f }, tint, { 0, 0, -0.07f });
+    if(ruins)Gloss(0.38f);
     Ell(spiderCarapace[form], { 0.25f, 0.30f + bodyBob, 0 }, { 0.285f, 0.205f, 0.235f }, tint);
     Detail(0); Gloss(0); Fur(0.85f);
-    if (!shadowPass) Ell(spiderFuzz, abdomen, { 0.40f * breath, 0.28f * breath, 0.31f }, Colour(Mix(p.pale, WHITE, 0.35f)), { 0, 0, -0.07f });
-    if (!shadowPass) Ell(spiderFuzz, { 0.25f, 0.30f + bodyBob, 0 }, { 0.285f, 0.205f, 0.235f }, Colour(Mix(p.pale, WHITE, 0.35f)));
+    if (!shadowPass) Ell(spiderFuzz, abdomen, { (ruins?0.394f:0.40f) * breath, (ruins?0.274f:0.28f) * breath, ruins?0.304f:0.31f }, Colour(ruins?Mix(p.shell,p.pale,0.43f):Mix(p.pale,WHITE,0.35f)), { 0, 0, -0.07f });
+    if (!shadowPass) Ell(spiderFuzz, { 0.25f, 0.30f + bodyBob, 0 }, { 0.285f, 0.205f, 0.235f }, Colour(ruins?Mix(p.shell,p.pale,0.43f):Mix(p.pale,WHITE,0.35f)));
     Fur(0);
     // Two small spinnerets; no tail or antennae.
     for (int side : { -1, 1 }) Ell(spiderOrb, { -0.64f, 0.28f, side * 0.055f }, { 0.045f, 0.035f, 0.035f }, Colour(Shade(p.shell, 0.6f)));
@@ -184,7 +187,11 @@ void Renderer::DrawSpider(const Game& g, const Enemy& e, CreatureAnim& s, float 
         Vector3 ankle = { hipX + reach[k] * (1 - curl * 0.8f) + stride, 0.18f + lift + 0.27f * curl, side * (0.75f - 0.56f * curl) };
         Vector3 foot = { ankle.x + (k < 2 ? 0.07f : -0.07f), 0.018f + lift + 0.45f * curl, side * (0.86f - 0.73f * curl) };
         if (k == 0) { knee.y += rear * 0.14f; ankle.y += rear * 0.30f; foot.y += rear * 0.42f; }
-        const float radius = 0.044f - k * 0.002f;
+        const float radius = (ruins?0.041f:0.044f) - k * 0.002f;
+        if(ruins) {
+            Ell(spiderOrb,hip,{radius*1.6f,radius*1.2f,radius*1.2f},Colour(Shade(p.shell,0.74f)));
+            Ell(spiderOrb,Vector3Lerp(hip,knee,0.25f),{radius*1.5f,radius*1.1f,radius},Colour(p.shell));
+        }
         Limb(hip, knee, radius, p.shell);
         const Vector3 bandStart = Vector3Lerp(knee, ankle, 0.66f);
         Limb(knee, bandStart, radius * 0.82f, Mix(p.shell, p.jewel, 0.36f));
@@ -210,6 +217,14 @@ void Renderer::DrawSpider(const Game& g, const Enemy& e, CreatureAnim& s, float 
             Ell(spiderOrb, eye, { r, r, r }, { 11, 20, 21, 255 });
         }
         Gloss(0.12f);
+    }
+    if(ruins) {
+        // Two hard curved fangs emerge from the softer hairy mouthparts.
+        for(int side:{-1,1}) {
+            Matrix m=MatrixMultiply(MatrixMultiply(MatrixMultiply(MatrixScale(0.034f,0.095f,0.032f),MatrixRotateZ(PI-0.35f)),MatrixTranslate(0.55f,0.12f,side*0.06f)),root);
+            Part(ruinsEnemyMesh[5],m,{37,31,23,255});
+        }
+        if(!shadowPass){float zero=0;SetShaderValue(lit,locEnemyFill,&zero,SHADER_UNIFORM_FLOAT);}
     }
     Gloss(0); // Other creatures keep their existing matte lighting.
     if (!shadowPass && !dead && e.elite) glows.push_back({ Vector3Transform({ 0, 0.35f, 0 }, root), 0.7f * sc, { 255, 190, 70, 45 } });

@@ -4,6 +4,96 @@
 // Included at the end of Render3D.cpp (shares its mesh helpers).
 
 
+// Inventory equipment, built once and shared by both animated hero renderers.
+namespace {
+MB HelmetMesh(int tier) {
+    MB m;
+    const Color leather={107,61,34,255}, iron={117,133,145,255}, gold={203,153,65,255};
+    Color shell=tier==0?leather:tier==1?iron:Color{77,91,107,255};
+    Color trim=tier==0?Shade(leather,0.68f):tier==1?Shade(iron,1.23f):gold;
+    Loft(m,{{0,.102f,.113f},{.012f,.104f,.115f},{.046f,.099f,.109f},
+        {.082f,.080f,.088f},{.108f,.042f,.047f},{.115f,.007f,.009f}},
+        [&](int row,float side){return row==0?trim:Shade(shell,0.93f+0.07f*side);},false,true);
+    for(int side:{-1,1}) {
+        Ellipsoid(m,{side*.090f,-.027f,-.001f},{.019f,tier==0?.050f:.061f,.062f},shell,7,12);
+        for(int j=0;j<5;++j) {
+            float a=(j+.5f)*PI/5;
+            Ellipsoid(m,{side*.104f*std::sin(a),.009f,.116f*std::cos(a)},
+                {.004f,.003f,.004f},tier==0?Color{195,150,91,255}:trim,4,6);
+        }
+    }
+    if(tier==1) {
+        Tube(m,{{0,.003f,-.112f},{0,.084f,-.087f},{0,.118f,0},{0,.084f,.087f},{0,.008f,.115f},{0,-.055f,.124f}},
+            {.006f,.009f,.010f,.009f,.013f,.009f},8,trim,0);
+    }
+    if(tier==2) {
+        // The gap between brow and faceplate is an open eye slit.
+        Loft(m,{{-.117f,.062f,.084f},{-.092f,.084f,.118f},{-.043f,.103f,.137f},{-.017f,.105f,.132f}},
+            [&](int row,float){return row==0||row==3?trim:shell;},true,false);
+        m.BoxAt({0,-.030f,.137f},{.010f,.058f,.009f},trim);
+        for(int k=0;k<6;++k) {
+            float u=k/5.f;
+            Ellipsoid(m,{0,.130f+.024f*std::sin(u*PI)-.053f*u,-.12f*u},
+                {.023f-.008f*u,.048f-.012f*u,.041f},Shade(Color{174,39,40,255},1.f-.27f*u),7,10);
+        }
+    }
+    return m;
+}
+
+MB SwordMesh(int tier) {
+    MB m;
+    const Color steel=tier==0?Color{153,158,155,255}:tier==1?Color{188,205,214,255}:Color{62,77,96,255};
+    const Color guard=tier==0?Color{111,111,101,255}:Color{204,157,68,255};
+    const float length=.57f+.10f*tier, width=.034f+.007f*tier;
+    LimbMesh(m,.13f,.018f,.017f,{86,55,36,255},{59,42,33,255});
+    for(int i=0;i<6;++i) m.Prism({0,-.014f-i*.021f,0},.019f,.019f,.005f,8,tier==1?guard:Color{105,77,56,255});
+    Ellipsoid(m,{0,.021f,0},{.025f,.030f,.026f},guard,7,10);
+    for(int side:{-1,1}) {
+        Tube(m,{{0,-.14f,0},{0,-.142f,side*.058f},{0,-.14f-.020f*tier,side*(.085f+.017f*tier)}},
+            {.023f,.016f,.009f},8,guard,0);
+    }
+    float sections[]={0,.10f,.74f,.88f,1};
+    float widths[]={.77f,1,.81f,.62f,.012f};
+    GridSurf(m,4,8,[&](int i,int j){
+        const float z[]={0,.67f,1,.67f,0,-.67f,-1,-.67f};
+        const float x[]={.73f,1,0,-1,-.73f,-1,0,1};
+        return Vector3{x[j]*.011f*widths[i],-.15f-sections[i]*length,z[j]*width*widths[i]};
+    },[&](int,int j){return Shade(steel,j==2||j==6?1.30f:.91f);},
+    [&](int i){return Vector3{0,-.15f-sections[i]*length,0};});
+    if(tier==2) {
+        Ellipsoid(m,{0,-.143f,0},{.030f,.034f,.031f},{185,33,47,255},7,10);
+        for(int side:{-1,1}) for(int k=0;k<4;++k) {
+            float y=-.25f-.085f*k;
+            Tube(m,{{side*.012f,y,-.014f},{side*.012f,y-.025f,.009f},{side*.012f,y-.042f,0}},
+                {.0035f,.004f,.003f},5,{76,223,235,255},0);
+        }
+    }
+    return m;
+}
+
+MB BowMesh(int tier) {
+    MB m;
+    Color wood=tier==0?Color{183,133,74,255}:tier==1?Color{111,70,43,255}:Color{71,54,45,255};
+    for(int side:{-1,1}) {
+        const float y[]={0,.087f,.19f,.29f,.365f,.42f};
+        const float x[]={0,.009f,.011f,-.021f,-.069f-.019f*tier,-.09f};
+        const float radius[]={.020f,.018f,.018f+.003f*tier,.014f+.003f*tier,.010f,.005f};
+        std::vector<Vector3> limb;
+        for(int j=0;j<6;++j) limb.push_back({x[j],side*y[j],0});
+        Tube(m,limb,std::vector<float>(radius,radius+6),10,wood,0);
+        if(tier==2) Tube(m,{limb[4],limb[5]},{.012f,.006f},8,{220,205,164,255},0);
+        if(tier) for(int j:{1,3}){
+            Vector3 at=limb[j],end=Vector3Lerp(at,limb[j+1],.15f);
+            Tube(m,{at,end},{radius[j]+.003f,radius[j]+.003f},8,
+                tier==1?Color{139,149,148,255}:Color{211,165,71,255},0);
+        }
+    }
+    for(int i=0;i<7;++i) m.Prism({0,-.051f+i*.015f,0},.022f,.022f,.014f,10,
+        tier==2?Color{67,97,66,255}:Color{115,78,47,255});
+    return m;
+}
+}
+
 void Renderer::BuildPlayerModel() {
     pm.assign(PM_COUNT, Model{});
     auto Make = [&](int id, MB& m) { pm[id] = LoadModelFromMesh(m.Build()); };
@@ -117,6 +207,12 @@ void Renderer::BuildPlayerModel() {
         Ellipsoid(m, { 0.075f, 0, -0.016f }, { 0.055f, 0.0025f, 0.016f }, { 236, 232, 220, 255 }, 4, 8);
         Make(PM_ARROW, m); }
 
+    for (int tier=0;tier<3;++tier) {
+        MB helmet=HelmetMesh(tier), sword=SwordMesh(tier), bow=BowMesh(tier);
+        Make(PM_HELM_0+tier,helmet);
+        Make(PM_SWORD_0+tier,sword);
+        Make(PM_BOW_0+tier,bow);
+    }
     // cape: dynamic strip simulated with verlet (8 points), mesh updated every frame
     const int N = 8, CC = 5, verts = (N - 1) * (CC - 1) * 6;
     Mesh cm{};
@@ -203,6 +299,13 @@ void Renderer::UpdateCape(const Game& g) {
 
 void Renderer::DrawPlayerHD(const Game& g) {
     const Player& p = g.pl;
+    const auto& helmet=p.gear[items::SL_HELM];
+    const auto& blade=p.gear[items::SL_SWORD];
+    const auto& bowItem=p.gear[items::SL_BOW];
+    const int swordMesh=blade.Empty()?PM_SWORD:PM_SWORD_0+blade.ArtTier();
+    const int bowMesh=bowItem.Empty()?PM_BOW:PM_BOW_0+bowItem.ArtTier();
+    const float bowSize=bowItem.Empty()?1.f:.90f+.10f*bowItem.ArtTier();
+
     const bool hurt = p.hurtFlash > 0;
     const Color tint = hurt ? Color{ 255, 130, 130, 255 } : WHITE;
     Vector3 feet = W(p.box.x + p.box.w / 2, p.box.y + p.box.h);
@@ -324,7 +427,8 @@ void Renderer::DrawPlayerHD(const Game& g) {
     P(PM_SKIRT, Mul(Tz(0, 0, 0), Mul(Rz(-lean * 0.3f), hips)));
     Matrix head = Mul(Mul(Rz(headTilt + lean * 0.4f), Tz(0.005f, 0.56f, 0)), torso);
     P(PM_HEAD, head);
-    P(PM_HAIR, head);
+    if (helmet.Empty()) P(PM_HAIR, head);
+    else P(PM_HELM_0+helmet.ArtTier(),Mul(Mul(MatrixRotateY(PI/2),Tz(0,.019f,0)),head));
     P(PM_QUIVER, Mul(Mul(Rz(-28), Tz(-0.12f, 0.36f, -0.05f)), torso));
     Vector3 bowGrip{}, drawGrip{};
     for (int s = 0; s < 2; ++s) {                                    // arms: shoulder -> elbow -> wrist
@@ -338,16 +442,16 @@ void Renderer::DrawPlayerHD(const Game& g) {
         P(PM_HAND, Mul(Mul(Rz(f), Tz(wr.x, wr.y, z)), torso));
         Vector3 grip = { wr.x + std::sin(f * DEG2RAD) * 0.035f, wr.y - std::cos(f * DEG2RAD) * 0.035f, z + (s ? 0.015f : -0.015f) };
         if (s == 1) {
-            if (bowK > 0.3f) P(PM_SWORD, Mul(Mul(Rz(-24), Tz(-0.06f, 0.06f, 0.175f)), torso));    // sword at the hip while shooting
-            else P(PM_SWORD, Mul(Mul(Rz(f + bladeRel), Tz(grip.x, grip.y, grip.z)), torso), attacking && !hurt ? 1.15f : 0);
+            if (bowK > 0.3f) P(swordMesh, Mul(Mul(Rz(-24), Tz(-0.06f, 0.06f, 0.175f)), torso));    // sword at the hip while shooting
+            else P(swordMesh, Mul(Mul(Rz(f + bladeRel), Tz(grip.x, grip.y, grip.z)), torso), attacking && !hurt ? 1.15f : 0);
         }
         if (s == 0) bowGrip = grip; else drawGrip = grip;
     }
     // bow: limbs flex with the draw; string runs to the drawing hand, then twangs after release; nocked arrow while drawing
     if (bow && bowK > 0.05f) {
         const float bend = 1.0f + 0.75f * pull;
-        Matrix bm = Mul(Mul(MatrixScale(bend, 1, 1), Tz(bowGrip.x + 0.02f, bowGrip.y, bowGrip.z)), torso);
-        P(PM_BOW, bm);
+        Matrix bm = Mul(Mul(MatrixScale(bend*bowSize, bowSize, bowSize), Tz(bowGrip.x + 0.02f, bowGrip.y, bowGrip.z)), torso);
+        P(bowMesh, bm);
         Vector3 tipA = Vector3Transform({ -0.09f, 0.42f, 0 }, bm), tipB = Vector3Transform({ -0.09f, -0.42f, 0 }, bm);
         Vector3 hand = Vector3Transform(drawGrip, torso);
         Vector3 mid = Vector3Lerp(tipA, tipB, 0.5f);

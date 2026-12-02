@@ -9,17 +9,26 @@
 #include <vector>
 #include <unordered_map>
 #include "Game.h"
+#include "GuardianTurn.h"
+#include "BridgeMotion.h"
 
 class Game;
 struct Enemy;
-namespace r3d { struct MB; }
+namespace r3d { struct MB; struct Palette; }
 
 class Renderer {
 public:
     void Init();
+    void DebugBridgeCenter(Game& g,int index);
+    bool CheckGolemModels();
+    bool CheckHawkModels();
+    void DebugHawk(Game& g,int phase);
+    bool CheckRuinsAnatomy();
     void Unload();
     void Draw(Game& g);          // renders a full frame (Begin/EndDrawing inside)
     const char* shotPath = nullptr;
+    bool cypressCloseup = false; // inspect the nearest cypress at full height
+    bool guardianTurnPreview = false; // explicit turn inspection mode
     bool creatureCloseup = false; // optional inspection camera for creature screenshots
     bool rtFx = true;                 // F6: ambient occlusion, contact shadows, stream reflections   // if set, the next frame is saved to this file
     float heroYawOff = 100;               // debug (--heroyaw): model yaw offset of the skinned hero
@@ -59,23 +68,52 @@ private:
     void DrawWolf(const Game& g, const Enemy& e);
     void DrawBird(const Game& g, const Enemy& e);
     void DrawFx(const Game& g);
-    void DrawHudWorld(const Game& g, float hudScale, float offX, float offY);
+    void DrawHudWorld(Game& g, float hudScale, float offX, float offY);
     void Part(Model& m, const Matrix& t, Color c, float emissive = 0);
     Vector3 W(float px, float py, float z = 0) const;
 
-    Shader lit{}, depthSh{}, post{};
+    Shader lit{}, depthSh{}, postFull{}, postLow{};
     int locSunDir = -1, locSunCol = -1, locSkyAmb = -1, locGndAmb = -1, locView = -1, locFog = -1, locFogNear = -1,
         locFogFar = -1, locLightVP = -1, locShadowMap = -1, locShadowTexel = -1, locNumLights = -1, locLightPos = -1,
-        locLightCol = -1, locEmissive = -1, locTime = -1, locPostTexel = -1, locDepthTime = -1;
+        locLightCol = -1, locEmissive = -1, locTime = -1, locDepthTime = -1;
     void LoadScene(int w, int h);
     void UnloadScene();
 
     Model cube{}, sphere{}, ring{}, guardianStone{};
+    Model golemRock[10]{},golemFault[10]{},golemQuartz{};
+    Texture2D golemTextures[2][2]{};
+    int locMineralGlow=-1;
+    void BuildGolemModels();
+    void UnloadGolemModels();
+    Model ruinsEnemyMesh[9]{}; // armour, torso, muscle, face, timber, tusk, helm, goblin face
+    Texture2D ruinsEnemyTextures[6][2]{};
+    void BuildRuinsEnemyModels();
+    void UnloadRuinsEnemyModels();
+    int locEnemyFill = -1;
     std::vector<Vector3> guardianVeins[2]; // pairs of points projected onto the weathered rock surface
     std::vector<Model> chunks, waterChunks, fgChunks, barkChunks, leafChunks, groundChunks, caveLedgeChunks;
     Texture2D caveLedgeTexture{}, caveLedgeDetail{};
+    std::vector<Model> roadChunks, roadWetChunks;
+    Texture2D roadTextures[4][2]{};
+    void BuildRoadTextures();
+    int locRoadWater = -1;
     void BuildCaveLedgeTextures();
+    struct MovingBridge {Model model{};rope_bridge::Motion motion{};};
+    struct BridgeUniforms {int enabled=-1,span=-1,loads=-1,clock=-1,sway=-1;};
+    std::vector<MovingBridge> bridgeModels;
+    BridgeUniforms bridgeUniforms[2];
+    Texture2D bridgeTexture{},bridgeNormal{};
+    Vector3 bridgeActorOffset{},playerBridgeOffset{};
+    std::unordered_map<int,Vector3> enemyBridgeOffsets;
+    void BuildBridgeTextures();
+    void UpdateBridges(const Game& g);
+    void DrawBridges();
+    Vector3 BridgeOffsetAt(float x,float feet,bool grounded,bool flying=false) const;
+    float BridgeSurfaceAt(float x,float referenceY) const;
     Texture2D leafTex{}, barkTex{}, groundTex{};
+    Texture2D cypressTex{};
+    std::vector<Model> cypressChunks;
+    std::vector<Vector4> cypressTrees;
     Shader foliageSh{}, foliageDepth{}, groundSh{};
     struct Mush { Vector3 p; float s; Color cap; bool glow; };
     struct Pit  { float x0, x1, y; };
@@ -139,6 +177,7 @@ private:
     void BuildTempleDoorway(r3d::MB& mb, const world::Level& L);  // Ruins3D.cpp set pieces
     void BuildStairShaft(r3d::MB& mb, const world::Level& L);
     void BuildPassageTop(r3d::MB& mb, const world::Level& L);
+    void BuildStartBarrier(r3d::MB& mb, const world::Level& L, const r3d::Palette& pal);   // the obstacle that closes the road at the left end of every map
     void BuildStairwellTop(r3d::MB& mb, const world::Level& L);
     void BuildCitadelGate(r3d::MB& mb, const world::Level& L);
 public:
@@ -187,6 +226,27 @@ private:
                  float fit = 1, base = 0; Vector3 center{}; bool ok = false; };
     struct Corpse { Enemy e{}; CreatureAnim s; float age = 0; };
     Rig wolfRig, hawkRig;
+    Model hawkModels[5]{};
+    Texture2D hawkTextures[2][2]{};
+    struct HawkFlightPose {float yaw=0,pitch=0,bank=0,fold=0;bool ready=false;};
+    std::unordered_map<int,HawkFlightPose> hawkFlight;
+    void BuildHawkModels();
+    void UnloadHawkModels();
+    void UpdateHawkMotion(const Enemy& e,float dt,float time);
+    struct WolfCoatAnchor {int mesh,a,b,c;float u,v,length;Color colour;};
+    std::vector<WolfCoatAnchor> wolfCoatAnchors;
+    Model ruinsWolfCoat{};
+    Mesh ruinsGoblinBody{}, ruinsLizardBody{}, ruinsGoblinHands{};
+    std::vector<Mesh> ruinsWolfMeshes;
+    Model trollLimbs[4]{};
+    void BuildRuinsAnatomy();
+    void FixRuinsNormals(Mesh& mesh);
+    void SkinRuinsMesh(Mesh& mesh);
+    void UnloadRuinsAnatomy();
+    void DrawRuinsBody(bool reptile,const Matrix& root,Color tint,int form);
+    void DrawTrollLimb(int slot,Vector3 a,Vector3 b,Vector3 c,float ra,float rb,float rc,const Matrix& root,Color colour);
+    void BuildRuinsWolfCoat();
+    void DrawRuinsWolfCoat(const Matrix& root, Color tint);
     Model spiderAbdomen[3]{}, spiderCarapace[3]{}, spiderOrb{}, spiderLeg{}, spiderFuzz{}, spiderLegFuzz{};
     Texture2D spiderSkin[3][2]{}, spiderDetail[3][2]{}, spiderLegSkin{};
     int locSurfaceGloss = -1, locSurfaceDetail = -1, locSurfaceFur = -1;
@@ -198,14 +258,16 @@ private:
                       std::vector<Transform*> ptr; std::vector<ModelAnimation> scratch; std::vector<Transform> world; bool ok = false; };
     Humanoid goblinH;                                         // goblins: the hero's base body re-coloured, driven by hero_anims.bin
     void LoadGoblinHuman();
-    void HumanPose(Humanoid& h, const CreatureAnim& s, float hunch);
+    void HumanPose(Humanoid& h, const CreatureAnim& s, float hunch,int anatomyMode=0);
     std::unordered_map<int, CreatureAnim> canim;
     std::vector<Corpse> corpses;
     bool LoadRig(Rig& r, const char* file);
     int RigAnim(const Rig& r, const char* name) const;
-    void RigPose(Rig& r, const CreatureAnim& s);
+    void RigPose(Rig& r, const CreatureAnim& s,bool skin=true);
     void LoadCreatures();
     void UpdateCreatures(const Game& g);
+    void UpdateGuardianTurns(const Game& g);
+    std::unordered_map<int,sentinel_pose::TurnState> guardianTurns;
     void DrawWolfRig(const Game& g, const Enemy& e, CreatureAnim& s, float sink = 0);
     void DrawHawkRig(const Game& g, const Enemy& e, CreatureAnim& s);
     void DrawCorpses(const Game& g);
@@ -221,6 +283,9 @@ private:
     // ---- skinned hero (Quaternius CC0 character + retargeted animation library)
     struct HeroAnim { std::string name; int frames = 0; float fps = 30; std::vector<Transform> pose; };
     bool heroOk = false, useHero = true;
+    int heroOutfitPart=-1, heroHoodMesh=-1;
+    int heroHairPart=-1, heroHeadBone=-1, heroSpineBone=-1;
+    Matrix helmetBind{}, bowBackBind{};
     std::vector<Model> heroM;
     std::vector<HeroAnim> heroAnims;
     std::vector<int> heroParent;

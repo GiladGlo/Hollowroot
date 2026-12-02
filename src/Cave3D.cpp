@@ -204,44 +204,6 @@ void Seg(MB& mb, Vector3 a, Vector3 b, float r, Color c, int sides = 5) {
     Matrix m = MatrixMultiply(QuaternionToMatrix(QuaternionFromVector3ToVector3({ 0, 1, 0 }, Vector3Scale(d, 1.0f / len))), MatrixTranslate(a.x, a.y, a.z));
     PrismM(mb, m, r, r, len, sides, c);
 }
-void BuildBridge(MB& mb, float xa, float xb, float top, bool cave, int seed, std::vector<Vector3>& glowsOut) {
-    const Color wood = cave ? Color{ 104, 84, 66, 255 } : Color{ 128, 98, 66, 255 }, rope = { 150, 128, 92, 255 }, post = { 92, 70, 52, 255 };
-    const float x0 = xa - 0.45f, x1 = xb + 0.45f, L = x1 - x0, zr = 0.95f, zc = -0.15f;
-    auto Sag = [&](float x, float amt) { float u = std::clamp((x - x0) / L, 0.0f, 1.0f); return amt * std::sin(u * PI); };
-    for (float x = x0 + 0.15f; x < x1 - 0.1f; x += 0.3f) {                   // planks, slightly irregular, a few missing/broken
-        int k = (int)((x - x0) * 10) + seed * 13;
-        if (H(k, 1, 501) < 0.06f && x > xa + 0.5f && x < xb - 0.5f) continue;
-        float w = 0.24f + 0.03f * H(k, 2, 502), len = 1.75f + 0.25f * H(k, 3, 503);
-        Matrix m = MatrixMultiply(MatrixMultiply(MatrixScale(w, 0.07f, len), MatrixRotateY((H(k, 4, 504) - 0.5f) * 0.12f)),
-                                  MatrixTranslate(x, top - 0.04f - Sag(x, 0.06f), zc + (H(k, 5, 505) - 0.5f) * 0.12f));
-        mb.BoxM(m, Shade(wood, 0.78f + 0.35f * H(k, 6, 506)));
-    }
-    for (int sd = -1; sd <= 1; sd += 2) {                                       // stringers under the planks
-        const float z = zc + sd * 0.7f;
-        for (int i = 0; i < 12; ++i) {
-            float xa_ = x0 + L * i / 12, xb_ = x0 + L * (i + 1) / 12;
-            Seg(mb, { xa_, top - 0.11f - Sag(xa_, 0.06f), z }, { xb_, top - 0.11f - Sag(xb_, 0.06f), z }, 0.035f, Shade(rope, 0.8f));
-        }
-        const float zp = zc + sd * zr;
-        for (float px : { x0 + 0.05f, x1 - 0.05f }) {                           // posts at both banks
-            Seg(mb, { px, top - 0.35f, zp }, { px, top + 1.05f, zp }, 0.07f, post, 6);
-            if (cave) {
-                Vector3 lp = { px, top + 1.12f, zp };
-                mb.Blob(lp, { 0.09f, 0.11f, 0.09f }, { 110, 230, 255, 255 }, 255, seed + (int)(px * 10), 3, 5);   // glow-crystal lantern
-                glowsOut.push_back(lp);
-            } else mb.Blob({ px, top + 1.07f, zp }, { 0.09f, 0.05f, 0.09f }, Shade(post, 0.8f), 255, seed, 3, 5);
-        }
-        Vector3 prev{};                                                          // hand rope (sagging), with hangers down to the planks
-        const int n = 16;
-        for (int i = 0; i <= n; ++i) {
-            float x = x0 + 0.05f + (L - 0.1f) * i / n;
-            Vector3 p = { x, top + 0.98f - Sag(x, 0.38f), zp };
-            if (i > 0) Seg(mb, prev, p, 0.022f, rope, 4);
-            if (i > 0 && i < n && i % 2 == 0) Seg(mb, p, { x, top - 0.02f - Sag(x, 0.06f), zc + sd * 0.72f }, 0.012f, Shade(rope, 0.85f), 3);
-            prev = p;
-        }
-    }
-}
 // The source of a lava flow: a rock outcrop at the back of the road with a dark tunnel the lava pours out of
 // (xa..xb = the flow's columns in world units, y = lava surface on the road). DrawLava's path starts inside this tunnel.
 void BuildLavaSource(MB& mb, float xa, float xb, float y, int seed) {
@@ -374,10 +336,10 @@ void Renderer::DrawCaveCrystals(const Game& g) {
     for (const auto& cr : caveCrystals) {
         if (std::fabs(cr.p.x - cx) > 24) continue;
         Matrix m = MatrixMultiply(MatrixMultiply(MatrixMultiply(MatrixScale(cr.w, cr.h, cr.w), MatrixRotateY(cr.ry)), MatrixRotateXYZ({ cr.tx, 0, cr.tz })), MatrixTranslate(cr.p.x, cr.p.y, cr.p.z));
-        Part(crystalM, m, Mix(cr.c, Color{ 255, 255, 255, 255 }, 0.25f), shadowPass ? 0.0f : 0.7f);
+        Part(crystalM, m, Mix(cr.c, Color{ 255, 255, 255, 255 }, 0.10f), shadowPass ? 0.0f : 0.66f);
         if (!shadowPass) {
             float pulse = 0.8f + 0.2f * std::sin(g.time * 1.3f + cr.p.x * 3 + cr.p.z);
-            glows.push_back({ { cr.p.x, cr.p.y + cr.h * 0.5f, cr.p.z }, cr.h * 0.9f + 0.2f, { cr.c.r, cr.c.g, cr.c.b, (unsigned char)(22 * pulse) } });
+            glows.push_back({ { cr.p.x, cr.p.y + cr.h * 0.5f, cr.p.z }, cr.h * 0.9f + 0.2f, { cr.c.r, cr.c.g, cr.c.b, (unsigned char)(15 * pulse) } });
         }
     }
 }

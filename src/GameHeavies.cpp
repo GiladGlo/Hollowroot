@@ -20,8 +20,9 @@ void Game::SpawnHeavy(float x, float th, int kind) {
     e.scale = d.scale;
     const float w = (kind == 5 ? 50.0f : 62.0f) * e.scale, h = (kind == 5 ? 94.0f : 80.0f) * e.scale;
     e.box = { found * (float)TILE + 16 - w / 2, gy - h, w, h };
-    e.maxHp = e.hp = d.hp * m;
-    e.dmg = d.dmg * m;
+    const float tough = kind == 5 ? 1.35f : 1.0f, punch = kind == 5 ? 1.15f : 1.0f;   // balance: sentinels are the toughest regulars (hero damage now grows with level)
+    e.maxHp = e.hp = d.hp * m * tough;
+    e.dmg = d.dmg * rpg::EnemyHitMult(th) * punch;
     e.speed = d.speed;
     e.xp = rpg::EnemyXp(d.xp, depth, pl.level);
     e.homeX = e.box.x;
@@ -31,12 +32,14 @@ void Game::SpawnHeavy(float x, float th, int kind) {
     e.uid = ++uidNext;
     enemies.push_back(e);
     Burst({ Center(e.box).x, e.box.y + e.box.h }, { 120, 110, 100, 255 }, 10, 90);
-    const int hi = kind == 5 ? 0 : 1;
-    if (!heavyHint[hi]) {
-        heavyHint[hi] = true;
-        if (kind == 5) Notice(TextFormat("A %s!  Jump or roll through its shockwaves", d.name), { 255, 190, 110, 255 });
-        else Notice(TextFormat("A %s!  It heals itself - fire stops the healing", d.name), { 190, 230, 140, 255 });
-    }
+}
+
+void Game::ShowHeavyHint(const Enemy& e) {
+    const bool sentinel = e.kind == 5;
+    heavyHint[sentinel ? 0 : 1] = true;
+    Notice(TextFormat("%s: %s", Form(e).name, sentinel ? "Jump or roll through shockwaves" : "Fire stops its healing"),
+           sentinel ? Color{255,190,110,255} : Color{190,230,140,255});
+    heavyNotice = true;
 }
 
 // Ruin Sentinel: a carved stone guardian with a great maul. Slow. Up close it sweeps (knocks you back hard);
@@ -93,7 +96,7 @@ void Game::UpdateSentinel(Enemy& e, float dt) {
         } else e.vel.x = 0;
     }
     world::MoveAndCollide(lvl, e.box, e.vel, dt, e.onGround, (e.ai == Enemy::Lunge && (e.bstate == 5 || e.bstate == 6) && e.vel.y < 0) || e.climbing);   // rising through planks on a hop / leap, or dropping off one
-    if (e.box.y > lvl.PixelH() + 64) { e.alive = false; return; }
+    if (e.box.y > lvl.PixelH() + 64) { PitDeath(e, true); return; }   // a heavy only ends up in a pit through the hero
     if (Overlap(e.box, pl.box) && pl.rollT <= 0 && pl.invuln <= 0) DamagePlayer(e.dmg * 0.3f, (float)toward);
     e.lastHitT += dt;
 }
@@ -182,7 +185,7 @@ void Game::UpdateTroll(Enemy& e, float dt) {
         } else e.vel.x = 0;
     }
     world::MoveAndCollide(lvl, e.box, e.vel, dt, e.onGround, (e.ai == Enemy::Lunge && (e.bstate == 5 || e.bstate == 6) && e.vel.y < 0) || e.climbing);   // rising through planks on a hop / leap, or dropping off one
-    if (e.box.y > lvl.PixelH() + 64) { e.alive = false; return; }
+    if (e.box.y > lvl.PixelH() + 64) { PitDeath(e, true); return; }   // a heavy only ends up in a pit through the hero
     if (e.ai != Enemy::Lunge && Overlap(e.box, pl.box) && pl.rollT <= 0 && pl.invuln <= 0) DamagePlayer(e.dmg * 0.3f, (float)toward);
     e.lastHitT += dt;
 }

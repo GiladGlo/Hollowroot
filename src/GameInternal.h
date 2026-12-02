@@ -1,6 +1,7 @@
 #pragma once
 // Hollowroot - helpers shared by the Game*.cpp files: enemy forms, input keys, HUD layout, physics constants
 #include "Game.h"
+#include "Controls.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -68,23 +69,32 @@ inline const char* BiomeName(int d) {
     return N[world::Region(d)];
 }
 
-inline bool KLeft()    { return IsKeyDown(KEY_A) || IsKeyDown(KEY_LEFT); }
-inline bool KRight()   { return IsKeyDown(KEY_D) || IsKeyDown(KEY_RIGHT); }
-inline bool KDown()    { return IsKeyDown(KEY_S) || IsKeyDown(KEY_DOWN); }
-inline bool KJumpP()   { return IsKeyPressed(KEY_SPACE) || IsKeyPressed(KEY_UP); }
-inline bool KDownP()   { return IsKeyPressed(KEY_S) || IsKeyPressed(KEY_DOWN); }
-inline bool KJumpH()   { return IsKeyDown(KEY_SPACE) || IsKeyDown(KEY_UP); }
-inline bool KAttack()  { return IsKeyPressed(KEY_Q) || IsMouseButtonPressed(MOUSE_BUTTON_LEFT); }
-inline bool KBow()     { return IsKeyPressed(KEY_W) || IsMouseButtonPressed(MOUSE_BUTTON_RIGHT); }
-inline bool KBowHeld() { return IsKeyDown(KEY_W) || IsMouseButtonDown(MOUSE_BUTTON_RIGHT); }
-inline bool KRoll()    { return IsKeyPressed(KEY_LEFT_SHIFT) || IsKeyPressed(KEY_E); }
-inline bool KSprint()  { return IsKeyDown(KEY_LEFT_SHIFT); }
-inline int  KSpell()   { for (int i = 0; i < NSPELL; ++i) if (IsKeyPressed(KEY_ONE + i) || IsKeyPressed(KEY_KP_1 + i)) return i; return -1; }
+// gameplay input goes through the remappable bindings (Controls.h; CONTROLS screen)
+inline bool KLeft()    { return ctl::Down(ctl::A_LEFT); }
+inline bool KRight()   { return ctl::Down(ctl::A_RIGHT); }
+inline bool KDown()    { return ctl::Down(ctl::A_DOWN); }
+inline bool KJumpP()   { return ctl::Pressed(ctl::A_JUMP); }
+inline bool KDownP()   { return ctl::Pressed(ctl::A_DOWN); }
+inline bool KJumpH()   { return ctl::Down(ctl::A_JUMP); }
+inline bool KAttack()  { return ctl::Pressed(ctl::A_ATTACK); }
+inline bool KBow()     { return ctl::Pressed(ctl::A_BOW); }
+inline bool KBowHeld() { return ctl::Down(ctl::A_BOW); }
+inline bool KRoll()    { return ctl::Pressed(ctl::A_ROLL); }
+inline bool KSprint()  { return ctl::Down(ctl::A_SPRINT); }
+inline int  KSpell()   { for (int i = 0; i < NSPELL; ++i) if (ctl::Pressed(ctl::A_SPELL1 + i)) return i; return -1; }
+inline std::string KName(int a) { return ctl::Key(a); }
 inline float Dist(world::Vec a, world::Vec b) { return std::sqrt((a.x - b.x) * (a.x - b.x) + (a.y - b.y) * (a.y - b.y)); }
 
 // ---- character screen layout (virtual 640x360), shared by drawing and mouse input
 constexpr int CP_X = 34, CP_Y = 14, CP_W = 572, CP_H = 330, CP_AX = CP_X + 192, CP_AW = CP_W - 204;
 inline Rectangle AttrRect(int i) { return { (float)CP_AX, (float)(CP_Y + 40 + i * 42), (float)CP_AW, 38 }; }
+inline Rectangle TabRect(int i) { static const float x[3] = { 0, 104, 172 }, w[3] = { 98, 62, 74 }; return { CP_X + 12 + x[i], (float)CP_Y + 9, w[i], 18 }; }   // character screen tabs
+// gear tab: equipped rows (0-7) on the left, bag cells (0-5) top right
+inline Rectangle GearRow(int s) { return { (float)CP_X + 12, (float)(CP_Y + 46 + s * 31), 252, 28 }; }
+inline Rectangle GearBtn(int k) { return { (float)(CP_X + 278 + k * 112), (float)(CP_Y + CP_H - 46), 106, 18 }; }   // gear tab: 0 equip / remove, 1 salvage
+inline Rectangle BagCell(int i) { return { (float)(CP_X + 278 + i * 47), (float)CP_Y + 58, 42, 42 }; }
+// skills tab: branch b, node id -> card
+inline Rectangle SkillRect(int id) { const int b = id / 8, t = (id % 8) / 2, c = id % 2; return { (float)(CP_X + 14 + b * 186 + c * 88), (float)(CP_Y + 72 + t * 52), 84, 40 }; }
 inline Rectangle SpellRect(int i) { return { (float)(CP_AX + i * 93), (float)(CP_Y + 264), 88, 38 }; }
 inline Vector2 VMouse() {                                           // mouse in virtual HUD coordinates
     float sw = (float)GetScreenWidth(), sh = (float)GetScreenHeight(), s = std::min(sw / VW, sh / VH);

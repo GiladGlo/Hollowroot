@@ -26,11 +26,13 @@ build\Debug\Hollowroot.exe --selftest >> "%LOG%" 2>&1 || goto :fail
 echo [3/3] self-test passed
 if not exist release mkdir release
 copy /y build\Release\Hollowroot.exe release\Hollowroot.exe >nul || goto :fail
-if exist assets\sprites xcopy /E /I /Y /Q assets\sprites release\assets\sprites >nul
+if exist assets\sprites xcopy /E /I /Y /Q assets\sprites release\assets\sprites >nul
+
 if exist assets\hero xcopy /E /I /Y /Q assets\hero release\assets\hero >nul
 if exist assets\creatures xcopy /E /I /Y /Q assets\creatures release\assets\creatures >nul
 if exist assets\sfx xcopy /E /I /Y /Q assets\sfx release\assets\sfx >nul
 if exist assets\music xcopy /E /I /Y /Q assets\music release\assets\music >nul
+if exist assets\icons xcopy /E /I /Y /Q assets\icons release\assets\icons >nul
 copy /Y CREDITS.md release\CREDITS.md >nul
 echo BUILD OK: release\Hollowroot.exe
 echo BUILD OK >> "%LOG%"

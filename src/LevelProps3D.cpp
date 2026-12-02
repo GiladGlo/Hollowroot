@@ -240,7 +240,13 @@ void BuildClimbTree(MB& mb, TreeMB& tm, const Palette& pal, const world::Level& 
                 pts.push_back({ xx, top - r + 0.03f * std::sin(u * 4 + bs), -1.2f + 0.85f * std::min(1.0f, u * 2.5f) });
                 rad.push_back(r);
             }
+            const size_t branchStart=bm.p.size()/3;
             Tube(bm, pts, rad, 9, bc, 0.0f);
+            if(L.depth==3) for(size_t v=branchStart;v<bm.p.size()/3;++v){
+                const float sky=std::clamp((bm.n[3*v+1]-0.15f)*0.75f,0.0f,0.62f);
+                Color edge=Mix({bm.c[4*v],bm.c[4*v+1],bm.c[4*v+2],255},{156,159,161,255},sky);
+                bm.c[4*v]=edge.r;bm.c[4*v+1]=edge.g;bm.c[4*v+2]=edge.b;
+            }
             Vector3 tip = pts.back();
             if (rotten) {                                              // dead twigs, a split in the wood, shelf of bracket fungus
                 for (int k = 0; k < 3; ++k)
@@ -370,11 +376,71 @@ void BuildMushroom(MB& mb, Vector3 p, float s, int kind, int seed) {
 }
 
 // rocks: boulders, flat slabs, stone clusters and standing stones in several stone types, with moss and lichen
-void BuildRock(MB& mb, TreeMB& tm, const Palette& pal, Vector3 p, float s, int seed) {
+// A weathered stone has a continuous surface with a few broad fracture planes.
+static void ForestStone(MB& mb, Vector3 center, Vector3 radii, Color base, int seed) {
+    constexpr int rings = 8, sides = 14;
+    struct Point { Vector3 pos{}, normal{}; Color colour{}; bool fracture{}; };
+    Point mesh[2 + (rings-1)*sides]{};
+    const int south = 1 + (rings-1)*sides;
+    const float phase = H(seed, 18)*2*PI;
+    const Vector3 split = Vector3Normalize({std::cos(phase), 0.45f, std::sin(phase)});
+    auto index = [&](int i, int j) { return i==0 ? 0 : i==rings ? south : 1+(i-1)*sides+j%sides; };
+    for (int i=0; i<=rings; ++i) for (int j=0; j<((i==0||i==rings)?1:sides); ++j) {
+        float latitude=PI*i/rings, azimuth=2*PI*j/sides+0.12f*(i%2);
+        Vector3 u={std::sin(latitude)*std::cos(azimuth), std::cos(latitude), std::sin(latitude)*std::sin(azimuth)};
+        float grain=FBM(u.x*1.6f+u.y*0.5f,u.z*1.6f-u.y,seed);
+        auto shoulder=[](float x) { return std::copysign(std::pow(std::fabs(x),0.78f),x); };
+        Vector3 q=Vector3Scale({shoulder(u.x),shoulder(u.y),shoulder(u.z)},0.88f+0.24f*grain);
+        q.x+=0.21f*u.y*std::cos(phase);
+        q.z+=0.18f*u.y*std::sin(phase);
+        float cut=std::max(0.0f,Vector3DotProduct(q,split)-0.62f);
+        q=Vector3Subtract(q,Vector3Scale(split,cut));
+        const float crown=0.73f+0.29f*q.x-0.21f*q.z;
+        const bool capped=q.y>crown;
+        q.y=std::min(q.y,crown);
+        Point& v=mesh[index(i,j)];
+        v.pos=Vector3Add(center,Vector3Multiply(q,radii));
+        v.fracture=cut>0 || capped;
+        float bed=q.y+0.31f*q.x-0.19f*q.z+0.24f*grain;
+        float vein=std::max(0.0f,1.0f-std::fabs(bed-0.05f)*4.3f);
+        Color stone=Shade(base,0.83f+0.31f*grain+0.10f*q.y);
+        stone=Mix(stone, {194,183,155,255},vein*0.78f);
+        float moss=std::clamp((u.y+0.9f*grain-0.95f)*1.7f,0.0f,0.76f);
+        const float crevice=std::max(0.0f,1.0f-std::fabs(bed+0.19f)*8.0f);
+        stone=Mix(stone,{82,74,63,255},crevice*0.46f);
+        stone=Mix(stone,{89,105,60,255},moss);
+        const float flecks=FBM(q.x*5.2f+q.z*1.3f,q.y*5.2f-q.z,seed+31);
+        const float lichen=std::clamp((flecks-0.58f)*3.4f,0.0f,0.63f);
+        v.colour=Mix(stone,{172,172,133,255},lichen*std::clamp(u.y+0.58f,0.0f,1.0f));
+    }
+    // Share normals across the longitude seam and poles. Keep the chipped face planar.
+    for (int pass=0; pass<2; ++pass) {
+        auto triangle=[&](int a,int b,int c) {
+            if(a==b||b==c||a==c)return;
+            Vector3 area=Vector3CrossProduct(Vector3Subtract(mesh[b].pos,mesh[a].pos),Vector3Subtract(mesh[c].pos,mesh[a].pos));
+            bool flat=mesh[a].fracture&&mesh[b].fracture&&mesh[c].fracture;
+            for(int id : {a,b,c}) {
+                Point& v=mesh[id];
+                if(pass==0){v.normal=Vector3Add(v.normal,area);continue;}
+                Vector3 normal=flat ? Vector3Normalize(area) : Vector3Normalize(Vector3Lerp(Vector3Normalize(v.normal),Vector3Normalize(area),0.14f));
+                mb.p.insert(mb.p.end(),{v.pos.x,v.pos.y,v.pos.z});
+                mb.n.insert(mb.n.end(),{normal.x,normal.y,normal.z});
+                mb.c.insert(mb.c.end(),{v.colour.r,v.colour.g,v.colour.b,255});
+            }
+        };
+        for(int i=0;i<rings;++i)for(int j=0;j<sides;++j){
+            int a=index(i,j), b=index(i+1,j), c=index(i+1,j+1), d=index(i,j+1);
+            triangle(a,d,c);triangle(a,c,b);
+        }
+    }
+}
+
+void BuildRock(MB& mb, TreeMB& tm, const Palette& pal, Vector3 p, float s, int seed, bool weathered) {
     const Color stones[5] = { { 150, 148, 140, 255 }, { 172, 150, 120, 255 }, { 92, 92, 98, 255 }, { 122, 130, 140, 255 }, { 140, 132, 118, 255 } };
     Color base = Mix(stones[(int)(H(seed, 1) * 5) % 5], pal.rock, 0.3f);
     float kind = H(seed, 2);
     auto Rock = [&](Vector3 c, Vector3 r, int sd) {
+        if (weathered) { ForestStone(mb,c,r,base,sd); return; }
         mb.Blob(c, r, Shade(base, 0.9f + 0.2f * H(sd, 3)), 255, sd, 7, 12);
         if (H(sd, 4) < 0.75f)                                 // moss cushion on the top
             Ellipsoid(mb, { c.x + (H(sd, 5) - 0.5f) * r.x * 0.4f, c.y + r.y * 0.78f, c.z }, { r.x * (0.45f + 0.3f * H(sd, 6)), r.y * 0.22f, r.z * (0.45f + 0.3f * H(sd, 7)) },

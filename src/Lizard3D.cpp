@@ -122,8 +122,8 @@ void Renderer::DrawLizardRig(const Game& g,const Enemy& e,CreatureAnim& s,float 
     const Vector3 feet=W(e.box.x+e.box.w/2,e.box.y+e.box.h);
     const float yaw=((e.facing>0 ? -18.0f : 198.0f)+90)*DEG2RAD;
     const Matrix root=MatrixMultiply(MatrixMultiply(MatrixScale(sc*1.04f,sc,sc*1.03f),MatrixRotateY(yaw)),MatrixTranslate(feet.x,feet.y-sink,feet.z));
-    HumanPose(goblinH,s,dead ? 0.0f : 0.18f);
-    if(!goblinH.m.empty()) {
+    HumanPose(goblinH,s,dead ? 0.0f : 0.18f,world::Ruins(g.depth)?2:0);
+    if(!world::Ruins(g.depth)&&!goblinH.m.empty()) {
         Model& body=goblinH.m[0];
         int skinMaterial=-1;
         for(int i=0;i<body.materialCount;++i) {
@@ -139,6 +139,7 @@ void Renderer::DrawLizardRig(const Game& g,const Enemy& e,CreatureAnim& s,float 
         // The shared goblin model keeps its original materials after this lizard is drawn.
         if(skinMaterial>=0) body.materials[skinMaterial].maps[MATERIAL_MAP_DIFFUSE]=original;
     }
+    if(world::Ruins(g.depth))DrawRuinsBody(true,root,tint,form);
     auto Material=[&](float detail,float gloss){if(!shadowPass){SetShaderValue(lit,locSurfaceDetail,&detail,SHADER_UNIFORM_FLOAT);SetShaderValue(lit,locSurfaceGloss,&gloss,SHADER_UNIFORM_FLOAT);}};
     auto Ell=[&](Model& model,Matrix parent,Vector3 at,Vector3 radius,Color c,Vector3 rot=Vector3{}) {
         const Matrix m=MatrixMultiply(MatrixMultiply(MatrixMultiply(MatrixScale(radius.x*2,radius.y*2,radius.z*2),MatrixRotateXYZ(rot)),MatrixTranslate(at.x,at.y,at.z)),parent);
@@ -188,7 +189,7 @@ void Renderer::DrawLizardRig(const Game& g,const Enemy& e,CreatureAnim& s,float 
         const Matrix rotation=QuaternionToMatrix(QuaternionFromVector3ToVector3({0,1,0},Vector3Normalize(d)));
         const Vector3 mid=Vector3Lerp(from,to,0.52f);
         Matrix m=MatrixMultiply(MatrixMultiply(MatrixMultiply(MatrixScale(0.115f,length*0.92f,0.125f),rotation),MatrixTranslate(mid.x,mid.y,mid.z)),root);
-        Part(lizardHide[form],m,tint);
+        if(!world::Ruins(g.depth))Part(lizardHide[form],m,tint);
     }
     if(spine>=0&&pel>=0) for(int k=0;k<7;++k) {
         Vector3 c=Vector3Lerp(goblinH.world[spine].translation,goblinH.world[pel].translation,k/7.0f);c.z-=0.145f;
@@ -213,6 +214,42 @@ void Renderer::DrawLizardRig(const Game& g,const Enemy& e,CreatureAnim& s,float 
         lizardTail.materials[0].maps[MATERIAL_MAP_DIFFUSE].texture=lizardSkin[form][0];
         lizardTail.materials[0].maps[MATERIAL_MAP_NORMAL].texture=lizardDetail[form][0];
         Part(lizardTail,Bone("pelvis"),tint);
+    }
+    if(world::Ruins(g.depth)) {
+        Material(1,0.16f);
+        if(!shadowPass){float fill=0.10f;SetShaderValue(lit,locEnemyFill,&fill,SHADER_UNIFORM_FLOAT);}
+        // Scaled wrists and palms grow into three long grasping digits, with curved horn claws.
+        for(const char* side:{"l","r"}) {
+            std::string name=std::string("hand_")+side;
+            if(HeroBone(name.c_str())<0)continue;
+            Matrix hm=Bone(name.c_str());
+            Ell(lizardHide[form],hm,{0,0.025f,0.025f},{0.048f,0.075f,0.048f},tint);
+            for(int k=0;k<3;++k) {
+                float x=(k-1)*0.027f;
+                Ell(lizardHide[form],hm,{x,0.075f,0.035f},{0.017f,0.056f,0.018f},tint,{0,0,(k-1)*0.12f});
+                Ell(lizardHide[form],hm,{x,0.105f,0.058f},{0.014f,0.027f,0.024f},tint,{-0.55f,0,0});
+                Ell(ruinsEnemyMesh[5],hm,{x,0.115f,0.078f},{0.024f,0.054f,0.022f},{77,71,49,255},{-0.8f,0,0});
+            }
+            std::string foot=std::string("foot_")+side;
+            if(HeroBone(foot.c_str())>=0) {
+                Matrix fm=Bone(foot.c_str());
+                Ell(lizardHide[form],fm,{0,0.01f,0.09f},{0.065f,0.07f,0.16f},tint);
+                for(int k=0;k<3;++k) {
+                    float x=(k-1)*0.044f;
+                    Ell(lizardHide[form],fm,{x,0,0.20f},{0.026f,0.035f,0.075f},tint);
+                    Ell(ruinsEnemyMesh[5],fm,{x,-0.005f,0.26f},{0.032f,0.105f,0.032f},{79,72,47,255},{PI/2,0,0});
+                }
+            }
+        }
+        // Throat folds, collar and shoulder straps bridge the reptile neck into fitted equipment.
+        for(int k=0;k<5;++k) Ell(lizardBelly[form],Bone("neck_01"),{0,0.015f+k*0.034f,0.078f},{0.076f,0.022f,0.028f},tint);
+        Material(0,0);
+        if(spine>=0)for(int sd:{-1,1}) {
+            Matrix cm=Bone("spine_03");
+            Ell(ruinsEnemyMesh[0],cm,{sd*0.14f,0.03f,0.04f},{0.09f,0.055f,0.20f},{73,62,43,255},{0,0,-sd*0.3f});
+            for(int k=0;k<3;++k)Ell(spiderOrb,cm,{sd*0.14f,-0.015f,0.13f-k*0.07f},{0.012f,0.012f,0.012f},{151,127,79,255});
+        }
+        if(!shadowPass){float zero=0;SetShaderValue(lit,locEnemyFill,&zero,SHADER_UNIFORM_FLOAT);}
     }
     Material(0,0);
     if(!dead&&sink==0&&hand>=0&&!(e.ai==Enemy::Recover&&s.cur==HeroAnimId("Spell_Simple_Shoot"))) {

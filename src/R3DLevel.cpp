@@ -13,6 +13,24 @@ void Renderer::Build(const Game& g) {
     const bool crys = region == 1;                                    // crystal-cave dressing (crystals, lava, glowing moss)
     const bool ruin = region == 2, cata = ruin && under;
     const Palette pal = MakePalette(L.depth);
+    auto forestTree = [&](TreeMB& tree, Vector3 base, float height, int seed) {
+        const size_t barkStart=tree.bark.p.size()/3, leafStart=tree.leaf.p.size()/3;
+        Tree(tree,pal,base,height,seed,L.depth<=3 && base.z < -18.0f);
+        if (L.depth!=2) return;
+        auto coolShade = [&](MB& mesh,size_t first) {
+            for(size_t i=first;i<mesh.p.size()/3;++i) {
+                const float y=(mesh.p[i*3+1]-base.y)/height;
+                const float shade=std::clamp(1.12f-y,0.0f,1.0f);
+                auto* rgb=&mesh.c[4*i];
+                const float gray=0.30f*rgb[0]+0.57f*rgb[1]+0.13f*rgb[2];
+                const Color cool={U8(gray*0.80f),U8(gray*1.05f+6),U8(gray*1.22f+20),255};
+                const Color c=Mix({rgb[0],rgb[1],rgb[2],255},cool,0.82f*shade);
+                rgb[0]=c.r; rgb[1]=c.g; rgb[2]=c.b;
+            }
+        };
+        coolShade(tree.bark,barkStart);
+        coolShade(tree.leaf,leafStart);
+    };
     const int h = L.h;
     for (const auto& lv : L.lava) lavaSpans.push_back({ (float)lv.x0, (float)(lv.x1 + 1), (float)(h - lv.row) - 0.3f });
     auto LavaDist = [&](float px) {                                   // distance (tiles) to the nearest lava flow, 99 if none
@@ -30,6 +48,20 @@ void Renderer::Build(const Game& g) {
         backH[x] = (n ? sum / n : 6.0f) + 0.6f * std::sin(x * 0.13f) + 0.3f;
     }
 
+    auto BankCrystal = [&](Vector3 p,float size,int seed,bool light) {
+        if (L.depth==6) for(const auto& span : L.bridges) {
+            const float middle=(span.x0+span.x1+1)*0.5f;
+            const float end=p.x<middle ? (float)span.x0 : (float)(span.x1+1);
+            if(std::fabs(p.x-end)>3.5f) continue;
+            p.x=std::clamp(p.x+(p.x<middle ? -6.0f : 6.0f),0.0f,(float)L.w-1);
+            p.z=-16.0f-3.0f*H(seed,75);
+            int col=(int)p.x;
+            p.y=backH[col]+(backH[std::min(col+1,L.w-1)]-backH[col])*(p.x-col);
+            light=false;
+            break;
+        }
+        CrystalCluster(caveCrystals,p,size,seed,light);
+    };
     if (cave) {                                                       // cave ceiling: ~6.5 tiles above the highest floor or ledge nearby
         std::vector<float> hi(L.w, 0.0f);
         for (int x = 0; x < L.w; ++x) {
@@ -85,7 +117,7 @@ void Renderer::Build(const Game& g) {
 
     const int nChunks = (L.w + world::CHUNK_W - 1) / world::CHUNK_W;
     for (int ci = 0; ci < nChunks; ++ci) {
-        MB mb, wm, fg, gm, ledges;
+        MB mb, wm, fg, gm, ledges, road, wetRoad, cypress;
         TreeMB tm;
         int c0 = ci * world::CHUNK_W, c1 = std::min(L.w, c0 + world::CHUNK_W);
         for (int x = c0; x < c1; ++x) {
@@ -236,6 +268,9 @@ void Renderer::Build(const Game& g) {
                             if (i == 2 && (q == 1 || q == 2)) P4[q].x += EdgeShift(x, 1, top, P4[q].z);
                             if (i == 0 && (q == 0 || q == 3)) P4[q].x += EdgeShift(x, 0, top, P4[q].z);
                         }
+                        // Recess the bedding only under the road, so sunk fragments and shallow water
+                        // do not intersect a second flat floor. Collision remains the original walk height.
+                        if(ruin && !L.IsLava(x)) for(auto& p:P4) if(p.z>-3.05f&&p.z<0.85f) p.y-=0.10f;
                         Vector3 N4[4] = { { 0, 1, 0 }, { 0, 1, 0 }, { 0, 1, 0 }, { 0, 1, 0 } };
                         Vector2 M4[4]; Color C4[4];
                         for (int q = 0; q < 4; ++q) {
@@ -243,7 +278,7 @@ void Renderer::Build(const Game& g) {
                                 float n = FBM(P4[q].x * 0.5f, P4[q].z * 0.5f, 51), damp = std::clamp((FBM(P4[q].x * 0.35f, P4[q].z * 0.35f, 58) - 0.6f) * 4.0f, 0.0f, 1.0f);
                                 const float jx = P4[q].x * 1.5f, jz = P4[q].z * 1.3f;
                                 M4[q] = { 0.1f, 0.6f + 0.3f * n };
-                                C4[q] = WithA(Mix(Shade(Color{ 140, 130, 114, 255 }, 0.8f + 0.25f * n), Color{ 70, 86, 70, 255 }, damp * 0.5f), 255);
+                                C4[q] = WithA(Mix(Shade(Color{ 89, 88, 75, 255 }, 0.8f + 0.25f * n), Color{ 61, 73, 62, 255 }, damp * 0.5f), 255);
                                 (void)jx; (void)jz;
                             } else if (cave) {                            // cave floor: gravelly rock, damp patches of teal moss
                                 float n = FBM(P4[q].x * 0.5f, P4[q].z * 0.5f, 51), moss = std::clamp((FBM(P4[q].x * 0.35f, P4[q].z * 0.35f, 58) - 0.62f) * 4.0f, 0.0f, 1.0f);
@@ -291,9 +326,9 @@ void Renderer::Build(const Game& g) {
                     }
                     for (int i = 0; i < 3; ++i)
                         if (H(x, i, 12) < 0.35f) GrassTuft(tm.leaf, { x0 + H(x, i, 13), top, -3.5f + 2.6f * H(x, i, 14) }, 0.12f + 0.1f * H(x, i, 15), 0.3f, 7, Color{ 80, 150, 140, 255 }, H(x, i, 16) * 3);
-                    if (H(x, 80) < 0.09f) CrystalCluster(caveCrystals, { x0 + 0.5f, top, -3.3f + 2.4f * H(x, 81) }, 0.6f + 0.6f * H(x, 82), x * 13, H(x, 83) < 0.6f);
+                    if (H(x, 80) < 0.09f) BankCrystal({ x0 + 0.5f, top, -3.3f + 2.4f * H(x, 81) }, 0.6f + 0.6f * H(x, 82), x * 13, H(x, 83) < 0.6f);
                     if (H(x, 84) < 0.08f) Spike(mb, { x0 + 0.5f, top - 0.1f, -3.4f + 1.6f * H(x, 85) }, { 0, 1, 0 }, 0.8f + 1.6f * H(x, 86), 0.22f + 0.2f * H(x, 87), Shade(CAVE_ROCK, 0.9f), x * 29);
-                    if (H(x, 88) < 0.06f) BuildRock(mb, tm, pal, { x0 + 0.5f, top, -2.9f + 1.8f * H(x, 89) }, 0.35f + 0.5f * H(x, 90), x * 7);
+                    if (H(x, 88) < 0.06f) BuildRock(mb, tm, pal, { x0 + 0.5f, top, -2.9f + 1.8f * H(x, 89) }, 0.35f + 0.5f * H(x, 90), x * 7, L.depth == 1);
                     if (H(x, 91) < 0.08f)                                // glowing cave mushrooms
                         for (int i = 0; i < 3 + (int)(H(x, 92) * 4); ++i)
                             mushrooms.push_back({ { x0 + 0.3f + 0.4f * H(x, 93) + (H(x, i, 94) - 0.5f) * 0.5f, top, -2.8f + 2.6f * H(x, 95) + (H(x, i, 96) - 0.5f) * 0.4f }, 0.08f + 0.12f * H(x, i, 97),
@@ -321,7 +356,7 @@ void Renderer::Build(const Game& g) {
                     float bx = x0 + H(x, i, 6), bz = ZB + 0.15f + (ZF - ZB - 0.3f) * H(x, i, 7);
                     float soil = SoilM(bx, bz);
                     if (soil > 0.7f && H(x, i, 10) < 0.8f) continue;
-                    if (ruin && bz > -2.8f && bz < 0.8f && H(x, i, 12) > 0.2f) continue;   // paved street: only weeds between the flags
+                    if (ruin && bz > -2.8f && bz < 0.8f) continue;   // paved street: only weeds between the flags
                     float dens = 0.6f + 0.7f * FBM(bx * 0.4f, bz * 0.4f, 55);
                     float hh = (0.32f + 0.3f * H(x, i, 8)) * dens * (1.0f - 0.6f * soil);
                     float roll = H(x, i, 11);
@@ -330,7 +365,7 @@ void Renderer::Build(const Game& g) {
                     GrassTuft(tm.leaf, { bx, top, bz }, hh, hh * 1.4f, cell, Shade(TopTint(bx, bz), 1.4f), H(x, i, 9) * 3.14f);
                 }
                 if (!cave && !ruin && H(x, 80) < 0.13f) Fern(mb, { x0 + 0.5f, top, -3.4f + 2.4f * H(x, 81) }, 0.6f + 0.5f * H(x, 82), pal.leaf[x % 3], x * 13);
-                if (H(x, 83) < 0.07f) BuildRock(mb, tm, pal, { x0 + 0.5f, top, -2.9f + 1.8f * H(x, 84) }, 0.35f + 0.5f * H(x, 85), x * 7);
+                if (H(x, 83) < 0.07f) BuildRock(mb, tm, pal, { x0 + 0.5f, top, -2.9f + 1.8f * H(x, 84) }, 0.35f + 0.5f * H(x, 85), x * 7, L.depth == 1);
                 if (!ruin && H(x, 86) < 0.11f) {                        // mushrooms: fly agarics, boletes, slender clusters, chanterelles, glowing caps
                     float roll = H(x, 87);
                     Vector3 mp = { x0 + 0.2f + 0.6f * H(x, 91), top, -3.3f + 3.6f * H(x, 92) };
@@ -344,7 +379,7 @@ void Renderer::Build(const Game& g) {
                 if (!ruin && H(x, 97) < 0.022f)                         // giant colourful toadstools further back
                     BuildMushroom(mb, { x0 + 0.5f, top, -3.4f + 0.8f * H(x, 98) }, 0.8f + 0.6f * H(x, 99), 4, x * 23);
                 if (ruin) {                                              // the old street: flagstones, a fallen block now and then
-                    Flagstones(mb, x0, top, -2.7f, 0.75f, x * 31 + 5);
+                    // Paving is built continuously across columns by RuinRoad below.
                     if (H(x, 93) < 0.05f) RuinBlock(mb, { x0 + 0.5f, top, -3.4f + 0.5f * H(x, 94) }, 0.6f + 0.5f * H(x, 95), x * 41, RUIN_STONE);
                 }
                 else if (H(x, 93) < 0.025f && Top(x + 1) == top && Top(x + 2) == top) {   // fallen mossy log
@@ -488,7 +523,7 @@ void Renderer::Build(const Game& g) {
                     float r = H(x, i, 33);
                     if (bz > -12.0f && NearLava(bx, 2.5f)) continue;   // keep the lava source clear
                     if (r < 0.35f && crys) Spike(mb, { bx, by - 0.1f, bz }, { 0, 1, 0 }, 0.8f + 2.5f * H(x, i, 34), 0.25f + 0.3f * H(x, i, 35), Shade(CAVE_ROCK, 0.7f + 0.3f * H(x, i, 36)), x * 41 + i);
-                    else if (r < 0.5f && bz > -12.0f) { if (crys) CrystalCluster(caveCrystals, { bx, by, bz }, 0.7f + 0.8f * H(x, i, 37), x * 43 + i, H(x, i, 38) < 0.4f); else RuinBlock(mb, { bx, by, bz }, 0.8f, x * 43 + i, CRYPT_STONE); }
+                    else if (r < 0.5f && bz > -12.0f) { if (crys) BankCrystal({ bx, by, bz }, 0.7f + 0.8f * H(x, i, 37), x * 43 + i, H(x, i, 38) < 0.4f); else RuinBlock(mb, { bx, by, bz }, 0.8f, x * 43 + i, CRYPT_STONE); }
                     else if (r < 0.75f) mb.Blob({ bx, by, bz }, { 0.3f + 0.4f * H(x, i, 39), 0.2f + 0.3f * H(x, i, 40), 0.3f + 0.3f * H(x, i, 41) }, Shade(CAVE_ROCK_DARK, 0.9f + 0.3f * H(x, i, 42)), 255, x * 47 + i, 3, 6);
                 }
             } else {
@@ -534,7 +569,14 @@ void Renderer::Build(const Game& g) {
         }
         // ---- plank bridges over the wide chasms
         for (const auto& b : L.bridges)
-            if (b.x0 >= c0 && b.x0 < c1) BuildBridge(mb, (float)b.x0, (float)(b.x1 + 1), (float)(h - b.row), cave, b.x0 * 7 + b.row, platformGlows);
+            if (b.x0 >= c0 && b.x0 < c1) {
+                MB mesh;BuildBridge(mesh,(float)b.x0,(float)(b.x1+1),(float)(h-b.row),region,cave,b.x0*7+b.row,platformGlows,L.depth==6);
+                MovingBridge bridge;bridge.model=LoadModelFromMesh(mesh.Build());
+                bridge.model.materials[0].maps[MATERIAL_MAP_DIFFUSE].texture=bridgeTexture;
+                bridge.model.materials[0].maps[MATERIAL_MAP_NORMAL].texture=bridgeNormal;
+                bridge.motion.a=b.x0-0.4f;bridge.motion.b=b.x1+1.4f;bridge.motion.top=(float)(h-b.row);
+                bridgeModels.push_back(bridge);
+            }
         // ---- lava sources: a rock outcrop with a tunnel mouth behind each flow
         for (const auto& lv : L.lava)
             if (cave && lv.x0 >= c0 && lv.x0 < c1) BuildLavaSource(mb, (float)lv.x0, (float)(lv.x1 + 1), (float)(h - lv.row) - 0.3f, lv.x0 * 13 + lv.row);
@@ -567,7 +609,7 @@ void Renderer::Build(const Game& g) {
                 if (d.kind == 0) {
                     const float z = -2.6f - 0.8f * H(seed, 40);
                     if (H(seed, 41) < 0.55f) {
-                        mb.BoxAt({ b.x, b.y + 1.9f, z }, { 0.8f, 3.8f, 0.8f }, Shade(CRYPT_STONE, 0.85f + 0.25f * H(seed, 49)));
+                        RuinColumn(mb, {b.x,b.y,z}, 3.8f, 0.39f, false, seed, CRYPT_STONE);
                         mb.BoxAt({ b.x, b.y + 0.15f, z }, { 1.05f, 0.3f, 1.05f }, Shade(CRYPT_STONE, 0.9f));
                         torches.push_back({ { b.x + 0.1f, b.y + 2.3f, z + 0.55f }, 6.28f * H(seed, 42) });
                         mb.BoxAt({ b.x + 0.1f, b.y + 2.05f, z + 0.5f }, { 0.08f, 0.4f, 0.08f }, { 70, 50, 34, 255 });
@@ -579,12 +621,15 @@ void Renderer::Build(const Game& g) {
             }
             if (ruin) {                                                   // the mountainside city: cypresses, columns, fallen stones
                 if (d.kind == 0) {
-                    if (H(seed, 45) < 0.45f) Cypress(mb, { b.x, b.y, -2.9f - 0.8f * H(seed, 40) }, 3.6f + 2.0f * d.scale, seed);
+                    if (H(seed, 45) < 0.45f) {
+                        Vector3 base={b.x,b.y,-2.9f-0.8f*H(seed,40)};float height=3.6f+2.0f*d.scale;
+                        Cypress(tm,cypress,base,height,seed);cypressTrees.push_back({base.x,base.y,base.z,height});
+                    }
                     else RuinColumn(mb, { b.x, b.y, -3.0f - 0.6f * H(seed, 40) }, 2.4f + 2.2f * H(seed, 46), 0.3f, H(seed, 47) < 0.65f, seed, RUIN_STONE);
                 }
                 else if (d.kind == 1) BushCards(tm.leaf, pal, { b.x, b.y, H(seed, 41) < 0.35f ? 0.72f : -1.8f - 1.2f * H(seed, 42) }, d.scale * 0.8f, seed);
                 else if (H(seed, 48) < 0.5f) RuinBlock(mb, { b.x, b.y, -1.6f - 1.5f * H(seed, 43) }, d.scale, seed, RUIN_STONE);
-                else BuildRock(mb, tm, pal, { b.x, b.y, -1.6f - 1.5f * H(seed, 43) - (d.scale > 1.5f ? 0.8f : 0.0f) }, d.scale, seed);
+                else BuildRock(mb, tm, pal, { b.x, b.y, -1.6f - 1.5f * H(seed, 43) - (d.scale > 1.5f ? 0.8f : 0.0f) }, d.scale, seed, L.depth == 1);
                 continue;
             }
             if (cave) {                                                   // trees -> great stalagmites, bushes -> crystal clusters
@@ -596,13 +641,13 @@ void Renderer::Build(const Game& g) {
                         caveMoss.push_back({ { b.x + 0.15f, b.y + 0.15f + 0.4f * H(seed, 46), sz + sr * 0.9f }, 0.3f + 0.2f * H(seed, 47), 6.28f * H(seed, 48),
                                              H(seed, 49) < 0.6f ? Color{ 70, 230, 200, 255 } : Color{ 110, 170, 255, 255 } });
                 }
-                else if (d.kind == 1) CrystalCluster(caveCrystals, { b.x, b.y, -1.8f - 1.2f * H(seed, 42) }, 0.6f + 0.5f * d.scale, seed, true);
-                else BuildRock(mb, tm, pal, { b.x, b.y, -1.6f - 1.5f * H(seed, 43) - (d.scale > 1.5f ? 0.8f : 0.0f) }, d.scale, seed);
+                else if (d.kind == 1) BankCrystal({ b.x, b.y, -1.8f - 1.2f * H(seed, 42) }, 0.6f + 0.5f * d.scale, seed, true);
+                else BuildRock(mb, tm, pal, { b.x, b.y, -1.6f - 1.5f * H(seed, 43) - (d.scale > 1.5f ? 0.8f : 0.0f) }, d.scale, seed, L.depth == 1);
                 continue;
             }
-            if (d.kind == 0) Tree(tm, pal, { b.x, b.y, -2.9f - 0.8f * H(seed, 40) }, 3.4f + 1.8f * d.scale, seed);
+            if (d.kind == 0) forestTree(tm, { b.x, b.y, -2.9f - 0.8f * H(seed, 40) }, 3.4f + 1.8f * d.scale, seed);
             else if (d.kind == 1) BushCards(tm.leaf, pal, { b.x, b.y, H(seed, 41) < 0.35f ? 0.72f : -1.8f - 1.2f * H(seed, 42) }, d.scale, seed);
-            else BuildRock(mb, tm, pal, { b.x, b.y, -1.6f - 1.5f * H(seed, 43) - (d.scale > 1.5f ? 0.8f : 0.0f) }, d.scale, seed);
+            else BuildRock(mb, tm, pal, { b.x, b.y, -1.6f - 1.5f * H(seed, 43) - (d.scale > 1.5f ? 0.8f : 0.0f) }, d.scale, seed, L.depth == 1);
         }
         // ---- the fallen adventurer (one per depth): slumped at the back of the strip, half hidden by a bush and ferns
         if (g.remainsOk && (int)(g.remains.x / world::TILE) >= c0 && (int)(g.remains.x / world::TILE) < c1) {
@@ -610,8 +655,8 @@ void Renderer::Build(const Game& g) {
             const int sd = (int)g.remains.x * 7 + 3;
             BuildRemains(mb, b, g.remainsFacing, sd);
             if (cave) {                                                   // half hidden behind boulders
-                BuildRock(mb, tm, pal, { b.x - 0.5f * g.remainsFacing, b.y, 0.15f }, 0.6f, sd + 1);
-                BuildRock(mb, tm, pal, { b.x + 0.9f * g.remainsFacing, b.y, -0.3f }, 0.45f, sd + 2);
+                BuildRock(mb, tm, pal, { b.x - 0.5f * g.remainsFacing, b.y, 0.15f }, 0.6f, sd + 1, L.depth == 1);
+                BuildRock(mb, tm, pal, { b.x + 0.9f * g.remainsFacing, b.y, -0.3f }, 0.45f, sd + 2, L.depth == 1);
             } else {
             BushCards(tm.leaf, pal, { b.x - 0.45f * g.remainsFacing, b.y, 0.15f }, 0.85f, sd + 1);
             BushCards(tm.leaf, pal, { b.x + 0.85f * g.remainsFacing, b.y, -0.25f }, 0.8f, sd + 2);
@@ -629,14 +674,10 @@ void Renderer::Build(const Game& g) {
                     if (L.exitKind == 2 && px > L.featX - 3) continue;
                     const float fy = backH[col] - 0.6f, ceil = caveCeil.empty() ? fy + 8 : std::min(caveCeil[col], fy + 9.0f);
                     const float ph = ceil - fy;
-                    mb.BoxAt({ px, fy + ph * 0.5f, zr }, { 0.9f, ph, 0.9f }, Shade(CRYPT_STONE, 0.8f + 0.25f * H(seed, 1)));
+                    RuinColumn(mb, {px,fy,zr}, ph, 0.43f, false, seed, Shade(CRYPT_STONE,0.9f));
                     mb.BoxAt({ px, fy + 0.2f, zr }, { 1.2f, 0.4f, 1.2f }, Shade(CRYPT_STONE, 0.75f));
                     const float span = spacing - 0.9f, ay = fy + ph * 0.62f;         // the arch to the next pier
-                    for (int i = 0; i <= 8; ++i) {
-                        const float a = PI * i / 8, ax2 = px + spacing * 0.5f - std::cos(a) * span * 0.5f, ay2 = ay + std::sin(a) * span * 0.45f;
-                        Matrix m = MatrixMultiply(MatrixMultiply(MatrixScale(0.36f, 0.3f, 0.8f), MatrixRotateZ(a - PI / 2)), MatrixTranslate(ax2, ay2, zr));
-                        mb.BoxM(m, Shade(CRYPT_STONE, 0.75f + 0.2f * H(seed, i, 2)));
-                    }
+                    RuinArch(mb, {px+spacing*0.5f,ay,zr}, span*0.5f, span*0.45f, 0.8f, seed, CRYPT_STONE);
                     mb.BoxAt({ px + spacing * 0.5f, (ay + span * 0.45f + ceil) * 0.5f + 0.15f, zr }, { spacing - 0.2f, std::max(0.1f, ceil - ay - span * 0.45f), 0.7f }, Shade(CRYPT_STONE, 0.7f));
                     if (zr > -10 && H(seed, 3) < 0.6f) torches.push_back({ { px, fy + 2.2f, zr + 0.55f }, 6.28f * H(seed, 4) });
                     if (zr < -10 && H(seed, 5) < 0.4f) Sarcophagus(mb, { px + spacing * 0.5f, fy, zr + 1.4f }, 0, seed);
@@ -676,7 +717,7 @@ void Renderer::Build(const Game& g) {
                     if (H(seed, 78) < 0.45f) caveMoss.push_back({ { x, backH[col] + 0.2f, z + 0.5f + 0.4f * H(seed, 56) }, 0.45f + 0.4f * H(seed, 79), 6.28f * H(seed, 80),
                                                                   H(seed, 81) < 0.6f ? Color{ 70, 230, 200, 255 } : Color{ 120, 160, 255, 255 } });
                 }
-                if (H(seed, 58) < 0.3f && z > -26) CrystalCluster(caveCrystals, { x + 0.8f, backH[col], z + 0.5f }, 1.0f + 0.8f * H(seed, 59), seed + 7, false);
+                if (H(seed, 58) < 0.3f && z > -26) BankCrystal({ x + 0.8f, backH[col], z + 0.5f }, 1.0f + 0.8f * H(seed, 59), seed + 7, false);
             }
             for (int x = c0; x < c1; ++x) {                                 // ceiling: rough rock overhead from the camera side to the back wall
                 const float x0 = (float)x, x1 = x0 + 1;
@@ -721,7 +762,10 @@ void Renderer::Build(const Game& g) {
             float x = c0 + H(seed, 50) * (c1 - c0), z = ZB - 1.5f - 26.0f * std::pow(H(seed, 51), 0.9f);
             if (z < -9.6f && z > -15.6f) z -= 7.0f;
             const int col = std::clamp((int)x, 0, L.w - 1);
-            if (H(seed, 52) < 0.65f) Cypress(mb, { x, backH[col], z }, 3.5f + 3.5f * H(seed, 53), seed);
+            if (H(seed, 52) < 0.65f) {
+                float height=3.5f+3.5f*H(seed,53);Cypress(tm,cypress,{x,backH[col],z},height,seed);
+                cypressTrees.push_back({x,backH[col],z,height});
+            }
             else Tree(tm, pal, { x, backH[col], z }, 3.4f + 2.6f * H(seed, 53), seed);
         }
         for (int i = 0; i < 22; ++i) {
@@ -738,7 +782,7 @@ void Renderer::Build(const Game& g) {
             float z = ZB - 2.5f - 34.0f * std::pow(H(seed, 51), 0.9f);
             if (z < -9.6f && z > -15.6f) z -= 7.0f;
             int col = std::clamp((int)x, 0, L.w - 1);
-            Tree(tm, pal, { x, backH[col], z }, 3.8f + 3.6f * H(seed, 52) + std::fabs(z) * 0.07f, seed);
+            forestTree(tm, { x, backH[col], z }, 3.8f + 3.6f * H(seed, 52) + std::fabs(z) * 0.07f, seed);
         }
         for (int i = 0; i < 30; ++i) {
             int seed = ci * 1000 + 500 + i;
@@ -775,6 +819,16 @@ void Renderer::Build(const Game& g) {
                     Blade2(fg, { fx - 2 + 4 * H(seed, i, 71), by - 0.3f, bz + 0.5f }, -(0.6f + 1.2f * H(seed, i, 72)), 0.05f, 0.05f, Shade(pal.leaf[1], 0.5f), Shade(pal.leaf[0], 0.6f));
             }
         }
+        if(ruin) RuinRoad(road,mb,wetRoad,tm.leaf,L,c0,c1);
+        auto RoadModel=[&](MB& mesh,int style) {
+            if(mesh.Empty())return Model{};
+            Model model=LoadModelFromMesh(mesh.Build());
+            model.materials[0].maps[MATERIAL_MAP_DIFFUSE].texture=roadTextures[style][0];
+            model.materials[0].maps[MATERIAL_MAP_NORMAL].texture=roadTextures[style][1];
+            return model;
+        };
+        roadChunks.push_back(RoadModel(road,world::RegionStep(L.depth)));
+        roadWetChunks.push_back(RoadModel(wetRoad,3));
         chunks.push_back(LoadModelFromMesh(mb.Build()));
         if (!ledges.Empty()) {
             // World-scaled projection gives each rock face the same fine grain, without stretched UVs.
@@ -798,21 +852,31 @@ void Renderer::Build(const Game& g) {
         chunkX0.push_back((float)c0);
         waterChunks.push_back(LoadModelFromMesh(wm.Build()));
         fgChunks.push_back(fg.Empty() ? Model{} : LoadModelFromMesh(fg.Build()));
+        // Isolated inspection tree sits in front of scenery only for the explicit debug camera.
+        const int inspectCol=std::clamp((int)(g.pl.box.x/world::TILE),0,L.w-1);
+        if(cypressCloseup&&inspectCol>=c0&&inspectCol<c1&&ruin&&!under) {
+            Vector3 base={g.pl.box.x/world::TILE,(float)(L.h-L.surf[inspectCol]),6.0f};
+            Cypress(tm,cypress,base,5.8f,93142);cypressTrees.push_back({base.x,base.y,base.z,5.8f});
+        }
         Model bm = tm.bark.Empty() ? Model{} : LoadModelFromMesh(tm.bark.Build());
         if (bm.meshCount) bm.materials[0].maps[MATERIAL_MAP_DIFFUSE].texture = barkTex;
         barkChunks.push_back(bm);
         Model lm = tm.leaf.Empty() ? Model{} : LoadModelFromMesh(tm.leaf.Build());
         if (lm.meshCount) lm.materials[0].maps[MATERIAL_MAP_DIFFUSE].texture = leafTex;
         leafChunks.push_back(lm);
+        Model cm=cypress.Empty()?Model{}:LoadModelFromMesh(cypress.Build());
+        if(cm.meshCount)cm.materials[0].maps[MATERIAL_MAP_DIFFUSE].texture=cypressTex;
+        cypressChunks.push_back(cm);
     }
 
-    if (ruin) {                                                       // ---- Ruins Deep set pieces: the way in and the way out
+    {                                                                 // ---- set pieces: the start barrier; Ruins Deep: the way in and the way out
         MB sp;
-        if (L.exitKind == 1) BuildTempleDoorway(sp, L);
-        if (L.exitKind == 2) BuildStairShaft(sp, L);
-        if (L.exitKind == 3) BuildCitadelGate(sp, L);
-        if (L.entryKind == 1) BuildPassageTop(sp, L);
-        if (L.entryKind == 2) BuildStairwellTop(sp, L);
+        if (L.apron > 0) BuildStartBarrier(sp, L, pal);
+        if (ruin && L.exitKind == 1) BuildTempleDoorway(sp, L);
+        if (ruin && L.exitKind == 2) BuildStairShaft(sp, L);
+        if (ruin && L.exitKind == 3) BuildCitadelGate(sp, L);
+        if (ruin && L.entryKind == 1) BuildPassageTop(sp, L);
+        if (ruin && L.entryKind == 2) BuildStairwellTop(sp, L);
         if (!sp.Empty()) setPiece = LoadModelFromMesh(sp.Build());
     }
     // ---- far scenery: ridge of forest silhouettes + mountains (caves: the rough back wall of the cavern)
@@ -894,7 +958,7 @@ void Renderer::Build(const Game& g) {
                     Color rock = Mix(Color{ 46, 50, 62, 255 }, Color{ 78, 74, 72, 255 }, VN(P[q].x * 0.2f, P[q].z * 0.2f + y * 0.1f, 96));
                     rock = Shade(rock, 0.85f + 0.3f * std::clamp(1.0f - slope * 0.15f, 0.0f, 1.0f));
                     Color base = Mix(rock, Color{ 30, 48, 38, 255 }, forest);
-                    C[q] = Mix(base, Color{ 250, 252, 255, 255 }, snow);
+                    C[q] = Mix(base, L.depth==3 ? Color{123,146,174,255} : Color{250,252,255,255}, snow);
                 }
                 auto TopCol = [&](int a, int b, int c) {      // the highest corner decides: crisp snow caps instead of washed-out grey
                     int t = P[a].y >= P[b].y && P[a].y >= P[c].y ? a : (P[b].y >= P[c].y ? b : c);

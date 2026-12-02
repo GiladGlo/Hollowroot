@@ -8,7 +8,9 @@
 void Renderer::Init() {
     lit = LoadShaderFromMemory(LIT_VS, LIT_FS);
     depthSh = LoadShaderFromMemory(DEPTH_VS, DEPTH_FS);
-    post = LoadShaderFromMemory(nullptr, POST_FS);
+    // Fixed loop counts let the driver precompute the spiral sample offsets.
+    postFull = LoadShaderFromMemory(nullptr, (std::string("#version 330\n#define postSamples 48\n") + POST_FS).c_str());
+    postLow = LoadShaderFromMemory(nullptr, (std::string("#version 330\n#define postSamples 24\n") + POST_FS).c_str());
     fxaa = LoadShaderFromMemory(nullptr, FXAA_FS);
     locSunDir = GetShaderLocation(lit, "sunDir");
     locSunCol = GetShaderLocation(lit, "sunColor");
@@ -27,7 +29,6 @@ void Renderer::Init() {
     locEmissive = GetShaderLocation(lit, "emissive");
     locTime = GetShaderLocation(lit, "uTime");
     locDepthTime = GetShaderLocation(depthSh, "uTime");
-    locPostTexel = GetShaderLocation(post, "texel");
 
     cube = LoadModelFromMesh(GenMeshCube(1, 1, 1));
     sphere = LoadModelFromMesh(GenMeshSphere(0.5f, 10, 14));
@@ -179,8 +180,10 @@ void Renderer::Init() {
                 float a0 = 6.2832f * i / n, a1 = 6.2832f * (i + 1) / n;
                 Vector3 b0 = { std::cos(a0), 0, std::sin(a0) }, b1 = { std::cos(a1), 0, std::sin(a1) };
                 Vector3 m0 = { b0.x * 0.82f, 0.72f, b0.z * 0.82f }, m1 = { b1.x * 0.82f, 0.72f, b1.z * 0.82f };
-                cm.Quad(b0, b1, m1, m0, i % 2 ? Color{ 235, 245, 255, 255 } : Color{ 205, 225, 245, 255 });
-                cm.Tri(m0, m1, { 0, 1, 0 }, i % 2 ? Color{ 255, 255, 255, 255 } : Color{ 220, 235, 250, 255 });
+                // Keep the existing faces; let the crown catch more light than the base.
+                const Color face = Shade(WHITE, 0.64f + 0.25f * H(i, 73));
+                QuadC(cm, b0, b1, m1, m0, Shade(face, 0.80f), Shade(face, 0.86f), face, face);
+                TriC(cm, m0, m1, { 0, 1, 0 }, face, Mix(face, WHITE, 0.28f), WHITE);
             }
             crystalM = LoadModelFromMesh(cm.Build());
         }
@@ -214,11 +217,31 @@ void Renderer::Init() {
     BuildWolfModel();
     BuildSpiderModels();
     BuildLizardModels();
+    BuildRuinsEnemyModels();
+    BuildGolemModels();
+    locEnemyFill = GetShaderLocation(lit, "enemyFill");
     BuildCaveLedgeTextures();
+    BuildRoadTextures();
+    BuildBridgeTextures();
+    for(int i=0;i<2;++i) {
+        Shader shader=i?depthSh:lit;auto& u=bridgeUniforms[i];
+        u.enabled=GetShaderLocation(shader,"uBridgeOn");u.span=GetShaderLocation(shader,"uBridgeSpan");
+        u.loads=GetShaderLocation(shader,"uBridgeLoads[0]");u.clock=GetShaderLocation(shader,"uBridgeClock");u.sway=GetShaderLocation(shader,"uBridgeSway");
+    }
+    locRoadWater=GetShaderLocation(lit,"surfaceWater");
     locSurfaceGloss = GetShaderLocation(lit, "surfaceGloss");
     LoadHero();
     LoadCreatures();
+    BuildHawkModels();
+    BuildRuinsAnatomy();
+    if(!ruinsWolfMeshes.empty()) {
+        Mesh* original=wolfRig.m.meshes;wolfRig.m.meshes=ruinsWolfMeshes.data();
+        BuildRuinsWolfCoat();wolfRig.m.meshes=original;
+    } else BuildRuinsWolfCoat();
     {
+        Image ci=GenCypressSprays();
+        cypressTex=LoadTextureFromImage(ci);UnloadImage(ci);
+        GenTextureMipmaps(&cypressTex);SetTextureFilter(cypressTex,TEXTURE_FILTER_ANISOTROPIC_4X);SetTextureWrap(cypressTex,TEXTURE_WRAP_CLAMP);
         Image la = GenLeafAtlas();
         leafTex = LoadTextureFromImage(la);
         UnloadImage(la);
@@ -244,14 +267,29 @@ void Renderer::Init() {
 }
 
 void Renderer::FreeLevel() {
+    guardianTurns.clear();
+    hawkFlight.clear();
+    for(auto& bridge:bridgeModels){bridge.model.materials[0].maps[MATERIAL_MAP_DIFFUSE].texture={};bridge.model.materials[0].maps[MATERIAL_MAP_NORMAL].texture={};UnloadModel(bridge.model);}
+    bridgeModels.clear();enemyBridgeOffsets.clear();bridgeActorOffset=playerBridgeOffset=Vector3{};
     for (auto& m : chunks) UnloadModel(m);
     for (auto& m : caveLedgeChunks) if (m.meshCount) UnloadModel(m);
     caveLedgeChunks.clear();
+    for(auto* list:{&roadChunks,&roadWetChunks}) {
+        for(auto& m:*list) if(m.meshCount) {
+            // Road materials share persistent textures across chunks and level transitions.
+            m.materials[0].maps[MATERIAL_MAP_DIFFUSE].texture={};
+            m.materials[0].maps[MATERIAL_MAP_NORMAL].texture={};
+            UnloadModel(m);
+        }
+        list->clear();
+    }
     for (auto& m : waterChunks) UnloadModel(m);
     for (auto& m : fgChunks) if (m.meshCount) UnloadModel(m);
     for (auto& m : barkChunks) if (m.meshCount) { m.materials[0].maps[MATERIAL_MAP_DIFFUSE].texture = Texture2D{}; UnloadModel(m); }
     for (auto& m : leafChunks) if (m.meshCount) { m.materials[0].maps[MATERIAL_MAP_DIFFUSE].texture = Texture2D{}; UnloadModel(m); }
     for (auto& m : groundChunks) { m.materials[0].maps[MATERIAL_MAP_DIFFUSE].texture = Texture2D{}; UnloadModel(m); }
+    for(auto& m:cypressChunks)if(m.meshCount){m.materials[0].maps[MATERIAL_MAP_DIFFUSE].texture={};UnloadModel(m);}
+    cypressChunks.clear();cypressTrees.clear();
     chunks.clear(); waterChunks.clear(); fgChunks.clear(); barkChunks.clear(); leafChunks.clear(); groundChunks.clear();
     mushrooms.clear(); pits.clear(); platformGlows.clear(); caveCrystals.clear(); caveCeil.clear(); lavaSpans.clear(); caveShafts.clear(); caveMoss.clear(); riverY.clear(); torches.clear(); doorGlows.clear();
     for (auto& m : crumbleModels) if (m.meshCount) { m.materials[0].maps[MATERIAL_MAP_DIFFUSE].texture = Texture2D{}; UnloadModel(m); }
@@ -271,8 +309,12 @@ void Renderer::Unload() {
     for (auto& m : wm) UnloadModel(m);
     UnloadModel(capeModel);
     for (auto& m : heroM) UnloadModel(m);
+    UnloadRuinsAnatomy();
+    UnloadHawkModels();
     for (Rig* r : { &wolfRig, &hawkRig }) if (r->ok) { UnloadModel(r->m); r->ok = false; }
     for (auto& m : goblinH.m) UnloadModel(m);
+    UnloadTexture(bridgeTexture);UnloadTexture(bridgeNormal);
+    UnloadTexture(cypressTex);
     UnloadTexture(leafTex); UnloadTexture(barkTex); UnloadTexture(groundTex); UnloadShader(groundSh);
     UnloadShader(foliageSh); UnloadShader(foliageDepth);
     for (auto& m : spiderAbdomen) UnloadModel(m);
@@ -281,14 +323,18 @@ void Renderer::Unload() {
     for (int f = 0; f < 3; ++f) for (int b = 0; b < 2; ++b) { UnloadTexture(spiderSkin[f][b]); UnloadTexture(spiderDetail[f][b]); }
     UnloadTexture(spiderLegSkin);
     UnloadTexture(caveLedgeTexture); UnloadTexture(caveLedgeDetail);
+    for(auto& pair:roadTextures)for(auto& t:pair)UnloadTexture(t);
     for (auto& m : lizardHide) UnloadModel(m);
     for (auto& m : lizardBelly) UnloadModel(m);
     for (auto& m : lizardHead) UnloadModel(m);
     for (auto& m : lizardJaw) UnloadModel(m);
     UnloadModel(lizardTail); UnloadModel(lizardTooth);
     for (int f = 0; f < 3; ++f) for (int b = 0; b < 2; ++b) { UnloadTexture(lizardSkin[f][b]); UnloadTexture(lizardDetail[f][b]); }
+    if(ruinsWolfCoat.meshCount) UnloadModel(ruinsWolfCoat);
+    UnloadRuinsEnemyModels();
+    UnloadGolemModels();
     UnloadModel(cube); UnloadModel(sphere); UnloadModel(ring); UnloadModel(guardianStone);
-    UnloadShader(lit); UnloadShader(depthSh); UnloadShader(post); UnloadShader(fxaa);
+    UnloadShader(lit); UnloadShader(depthSh); UnloadShader(postFull); UnloadShader(postLow); UnloadShader(fxaa);
     if (fxW) { UnloadRenderTexture(fxRT); fxW = fxH = 0; }
     if (sceneW) UnloadScene();
     rlUnloadFramebuffer(shadow.id);
@@ -296,10 +342,14 @@ void Renderer::Unload() {
 }
 
 Vector3 Renderer::W(float px, float py, float z) const {
-    return { px / world::TILE, levelRows - py / world::TILE, z };
+    return Vector3Add({ px / world::TILE, levelRows - py / world::TILE, z },bridgeActorOffset);
 }
 
 void Renderer::ApplyShader(Shader s) {
+    for (auto& m : ruinsEnemyMesh) if(m.meshCount) m.materials[0].shader = s;
+    if(ruinsWolfCoat.meshCount) ruinsWolfCoat.materials[0].shader = s;
+    for(auto& m:trollLimbs)if(m.meshCount)m.materials[0].shader=s;
+    for(auto& bridge:bridgeModels)bridge.model.materials[0].shader=s;
     cube.materials[0].shader = s;
     sphere.materials[0].shader = s;
     for (auto& m : spiderAbdomen) m.materials[0].shader = s;
@@ -311,6 +361,10 @@ void Renderer::ApplyShader(Shader s) {
     for (auto& m : lizardJaw) m.materials[0].shader = s;
     lizardTail.materials[0].shader = s; lizardTooth.materials[0].shader = s;
     guardianStone.materials[0].shader = s;
+    for(auto& m:hawkModels)if(m.meshCount)m.materials[0].shader=s;
+    for(auto& m:golemRock)m.materials[0].shader=s;
+    for(auto& m:golemFault)m.materials[0].shader=s;
+    golemQuartz.materials[0].shader=s;
     ring.materials[0].shader = s;
     if (crystalM.meshCount) crystalM.materials[0].shader = s;
     for (auto& m : pm) if (m.meshCount) m.materials[0].shader = s;
@@ -322,12 +376,14 @@ void Renderer::ApplyShader(Shader s) {
     if (built) far.materials[0].shader = s;
     for (auto& m : chunks) m.materials[0].shader = s;
     for (auto& m : caveLedgeChunks) if (m.meshCount) m.materials[0].shader = s;
+    for(auto* list:{&roadChunks,&roadWetChunks})for(auto& m:*list)if(m.meshCount)m.materials[0].shader=s;
     for (auto& m : waterChunks) m.materials[0].shader = s;
     for (auto& m : fgChunks) if (m.meshCount) m.materials[0].shader = s;
     for (auto& m : barkChunks) if (m.meshCount) m.materials[0].shader = s;
     for (auto& m : crumbleModels) if (m.meshCount) m.materials[0].shader = s;
     for (auto& m : groundChunks) m.materials[0].shader = (s.id == depthSh.id) ? depthSh : groundSh;
     for (auto& m : leafChunks) if (m.meshCount) m.materials[0].shader = (s.id == depthSh.id) ? foliageDepth : foliageSh;
+    for(auto& m:cypressChunks)if(m.meshCount)m.materials[0].shader=(s.id==depthSh.id)?foliageDepth:foliageSh;
 }
 
 void Renderer::Part(Model& m, const Matrix& t, Color c, float emissive) {
@@ -398,7 +454,7 @@ void Renderer::SetupFrame(const Game& g) {
     };
     // Whispering Forest: depth step 0 day, 1 dusk, 2 night. Crystal Caves: dark, cold crystal light, no sky.
     const Key caveKey = { { 6, 10, 18, 255 }, { 14, 24, 34, 255 }, { 120, 200, 255, 255 }, { 0.31f, 0.41f, 0.55f }, { 0.27f, 0.35f, 0.47f }, { 0.07f, 0.08f, 0.10f }, { 0.25f, -0.95f, -0.2f } };
-    const Key ruinKey = { { 10, 7, 6, 255 }, { 32, 22, 16, 255 }, { 255, 170, 90, 255 }, { 0.34f, 0.24f, 0.16f }, { 0.24f, 0.19f, 0.16f }, { 0.10f, 0.07f, 0.05f }, { 0.30f, -0.92f, -0.25f } };
+    const Key ruinKey = { { 10, 7, 6, 255 }, { 32, 22, 16, 255 }, { 255, 170, 90, 255 }, { 0.34f, 0.24f, 0.16f }, { 0.28f, 0.29f, 0.32f }, { 0.12f, 0.115f, 0.12f }, { 0.30f, -0.92f, -0.25f } };
     region = world::Region(d);
     under = world::Underground(d);
     const int step = world::RegionStep(d);
@@ -434,15 +490,24 @@ void Renderer::SetupFrame(const Game& g) {
     cam.up = { 0, 1, 0 };
     cam.fovy = 40;
     cam.projection = CAMERA_PERSPECTIVE;
-    if (creatureCloseup) for (const auto& e : g.enemies) if ((e.kind == 2 || e.kind == 3) && e.alive) {
+    if (creatureCloseup) for (const auto& e : g.enemies) if (e.alive) {
         target = W(e.box.x + e.box.w * 0.5f, e.box.y + e.box.h, 0);
-        target.y += (e.kind == 3 ? 0.95f : 0.30f) * e.scale;
+        target.y += (e.kind >= 4 ? 1.45f : e.kind == 1 || e.kind == 3 ? 0.95f : 0.30f) * e.scale;
+        if(e.flying)target=W(e.box.x+e.box.w*.5f,e.box.y+e.box.h*.5f,0.15f);
         cam.target = target;
-        cam.position = Vector3Add(target, { -0.90f * e.facing, e.kind == 3 ? 0.40f : 0.85f, (e.kind == 3 ? 3.6f : 2.8f) * e.scale });
+        cam.position = Vector3Add(target, { -0.90f * e.facing, e.kind == 3 ? 0.40f : 0.85f, (e.kind >= 4 ? 6.6f : e.kind == 1 || e.kind == 3 ? 3.6f : 2.8f) * e.scale });
+        if(e.flying)cam.position=Vector3Add(target,{-1.1f*e.facing,1.25f,3.4f});
         cam.fovy = 36;
         break;
     }
 
+    if(cypressCloseup&&!cypressTrees.empty()) {
+        const Vector4* selected=&cypressTrees.front();float best=1e9f;
+        for(const auto& tree:cypressTrees){float score=tree.z>0?-100000.0f:std::fabs(tree.x-target.x)+std::fabs(tree.z+3.3f)*0.5f;if(score<best){best=score;selected=&tree;}}
+        const auto& tree=*selected;
+        target={tree.x,tree.y+tree.w*0.52f,tree.z};cam.target=target;
+        cam.position=Vector3Add(target,{tree.w*0.10f,tree.w*0.015f,tree.w*1.72f});cam.fovy=36;
+    }
     lightCam.target = target;
     lightCam.position = Vector3Subtract(target, Vector3Scale(sunDir, 60));
     lightCam.up = { 0, 1, 0 };
@@ -473,7 +538,7 @@ void Renderer::SetupFrame(const Game& g) {
             lights.push_back({ W(g.remains.x, g.remains.y - 26, -0.7f), 3.2f, { 0.6f, 0.8f, 1.0f }, 0.55f + 0.2f * std::sin(g.time * 1.7f) });
         lights.push_back({ W(g.campfire.x, g.campfire.y - 20, 0.2f), 7.0f, { 1.0f, 0.6f, 0.25f },
                            2.2f + 0.35f * std::sin(g.time * 17) + 0.2f * std::sin(g.time * 29) });   // flickering campfire
-        Vector3 pp = W(g.pl.box.x + g.pl.box.w / 2, g.pl.box.y);
+        Vector3 pp = Vector3Add(W(g.pl.box.x + g.pl.box.w / 2, g.pl.box.y),playerBridgeOffset);
         lights.push_back({ Vector3Add(pp, { 0.3f, 0.4f, 1.2f }), under ? 7.5f : 6.0f, { 1.0f, 0.75f, 0.45f }, 0.25f + 0.9f * night + (under ? 0.35f : 0.0f) });   // the hero's lantern (stronger underground)
         if (g.pl.swordTier) lights.push_back({ Vector3Add(pp, { 0.25f * g.pl.facing, 0.5f, 0.4f }), 3.5f, { 1.0f, 0.5f, 0.18f }, 0.9f + 0.15f * std::sin(g.time * 23) });   // the Flame Blade's glow
         for (const auto& a : g.arrows)                        // fire arrows carry their light
@@ -495,6 +560,8 @@ void Renderer::SetupFrame(const Game& g) {
             else if (f.kind == SP_LIGHTNING && !f.pts.empty()) lights.push_back({ W(f.pts.back().x, f.pts.back().y, 0.5f), 5.0f + 3.0f * rs, { 0.85f, 0.9f, 1.0f }, 3.0f * k * rs });
             else if (f.kind == FX_FIREFIELD) lights.push_back({ W(f.a.x, f.a.y - 12, 0.4f), 5.0f, { 1.0f, 0.5f, 0.15f }, (1.6f + 0.4f * std::sin(g.time * 23 + f.a.x)) * std::min(1.0f, k * 4) });
         }
+        for (const auto& l : g.loot)
+            if (lights.size() < 14 && l.it.rarity >= items::R_MAGIC) { Color c = items::RarityColor(l.it.rarity); lights.push_back({ W(l.pos.x, l.pos.y - 10, 0.4f), 3.0f, { c.r / 255.0f, c.g / 255.0f, c.b / 255.0f }, 0.8f + 0.3f * l.it.rarity }); }
         for (const auto& sc : g.scrolls)
             if (lights.size() < 14) { Color c = SPELLS[sc.spell].col; lights.push_back({ W(sc.pos.x, sc.pos.y - 10, 0.4f), 3.5f, { c.r / 255.0f, c.g / 255.0f, c.b / 255.0f }, 1.3f }); }
         int n = 0;
@@ -560,7 +627,12 @@ void Renderer::DrawWorld(const Game& g) {
         float fn = 40.0f, ff = 520.0f;
         SetShaderValue(lit, locFogNear, &fn, SHADER_UNIFORM_FLOAT); SetShaderValue(lit, locFogFar, &ff, SHADER_UNIFORM_FLOAT);
     }
-    Part(far, MatrixIdentity(), WHITE, shadowPass ? 0.0f : under ? 0.25f : (region == 2 && night > 0.3f) ? 0.3f : 0.8f);    // self-light: far scenery is mostly in shade; snow should still read white
+    // The forest ridge starts beyond z=-72. Sunlight travels farther into the
+    // background, so this self-lit mesh cannot cast a shadow on the forest.
+    if (!shadowPass || g.depth > 3 || sunDir.z > 0.0f) {
+        const float backdropLight = under ? 0.25f : (region == 2 && night > 0.3f) ? 0.3f : g.depth == 3 ? 0.50f : 0.8f;
+        Part(far, MatrixIdentity(), WHITE, shadowPass ? 0.0f : backdropLight);
+    }
     if (!shadowPass) {
         float fn = 16.0f, ff = night > 0.5f ? 110.0f : 175.0f;
         SetShaderValue(lit, locFogNear, &fn, SHADER_UNIFORM_FLOAT); SetShaderValue(lit, locFogFar, &ff, SHADER_UNIFORM_FLOAT);
@@ -576,6 +648,19 @@ void Renderer::DrawWorld(const Game& g) {
             }
             groundChunks[i].transform = MatrixIdentity();
             DrawModel(groundChunks[i], { 0, 0, 0 }, 1.0f, WHITE);
+            if(roadChunks[i].meshCount) {
+                if(!shadowPass) {
+                    float detail=2,gloss=world::RegionStep(g.depth)==2?0.95f:world::RegionStep(g.depth)==1?0.28f:0.04f;
+                    SetShaderValue(lit,locSurfaceDetail,&detail,SHADER_UNIFORM_FLOAT);
+                    SetShaderValue(lit,locSurfaceGloss,&gloss,SHADER_UNIFORM_FLOAT);
+                }
+                Part(roadChunks[i],MatrixIdentity(),WHITE);
+                if(roadWetChunks[i].meshCount) {
+                    if(!shadowPass){float gloss=1.6f,water=1;SetShaderValue(lit,locSurfaceGloss,&gloss,SHADER_UNIFORM_FLOAT);SetShaderValue(lit,locRoadWater,&water,SHADER_UNIFORM_FLOAT);}
+                    Part(roadWetChunks[i],MatrixIdentity(),WHITE);
+                }
+                if(!shadowPass){float zero=0;SetShaderValue(lit,locSurfaceDetail,&zero,SHADER_UNIFORM_FLOAT);SetShaderValue(lit,locSurfaceGloss,&zero,SHADER_UNIFORM_FLOAT);SetShaderValue(lit,locRoadWater,&zero,SHADER_UNIFORM_FLOAT);}
+            }
             if (barkChunks[i].meshCount) Part(barkChunks[i], MatrixIdentity(), WHITE);
         }
     for (size_t i = 0; i < crumbleModels.size(); ++i) {           // rotten branches: tremble when stood on, snap and fall, then regrow
@@ -592,6 +677,7 @@ void Renderer::DrawWorld(const Game& g) {
         } else if (tr > 0) m = MatrixTranslate(std::sin(g.time * 70) * 0.035f * (0.3f + tr / 0.55f), -0.04f * tr / 0.55f, 0);
         Part(crumbleModels[i], m, WHITE);
     }
+    DrawBridges();
     if (setPiece.meshCount) Part(setPiece, MatrixIdentity(), WHITE);
     rlDisableBackfaceCulling();
     for (size_t i = 0; i < leafChunks.size(); ++i)
@@ -599,6 +685,9 @@ void Renderer::DrawWorld(const Game& g) {
             leafChunks[i].transform = MatrixIdentity();
             DrawModel(leafChunks[i], { 0, 0, 0 }, 1.0f, WHITE);
         }
+    for(size_t i=0;i<cypressChunks.size();++i)if(cypressChunks[i].meshCount&&chunkX0[i]+world::CHUNK_W>cx-45&&chunkX0[i]<cx+45) {
+        cypressChunks[i].transform=MatrixIdentity();DrawModel(cypressChunks[i],{0,0,0},1,WHITE);
+    }
     rlDrawRenderBatchActive();
     rlEnableBackfaceCulling();
     if (!caveCrystals.empty()) DrawCaveCrystals(g);
@@ -624,7 +713,27 @@ void Renderer::DrawWorld(const Game& g) {
     if (!shadowPass && under) DrawCaveAtmos(g);
     if (!shadowPass && region == 2) DrawRuinAtmos(g);
     if (g.state == State::Title) return;
+    // Side planes from the active pass: the sun sees a different volume than the player.
+    const Matrix vp = MatrixMultiply(rlGetMatrixModelview(), rlGetMatrixProjection());
+    const Vector4 planes[] = {
+        {vp.m3 + vp.m0, vp.m7 + vp.m4, vp.m11 + vp.m8, vp.m15 + vp.m12},
+        {vp.m3 - vp.m0, vp.m7 - vp.m4, vp.m11 - vp.m8, vp.m15 - vp.m12},
+        {vp.m3 + vp.m1, vp.m7 + vp.m5, vp.m11 + vp.m9, vp.m15 + vp.m13},
+        {vp.m3 - vp.m1, vp.m7 - vp.m5, vp.m11 - vp.m9, vp.m15 - vp.m13}
+    };
+    float lengths[4];
+    for (int i = 0; i < 4; ++i) lengths[i] = Vector3Length({planes[i].x, planes[i].y, planes[i].z});
     for (const auto& e : g.enemies) {
+        bridgeActorOffset=enemyBridgeOffsets[e.uid];
+        const Vector3 center = W(e.box.x + e.box.w * 0.5f, e.box.y + e.box.h * 0.5f);
+        // Enclose the animated silhouette, including wings, weapons and attached glows.
+        const float radius = (e.kind >= 4 ? 6.0f : 3.5f) * std::max(1.0f, e.scale);
+        bool outside = false;
+        for (int i = 0; i < 4; ++i) {
+            const Vector4& p = planes[i];
+            if (p.x * center.x + p.y * center.y + p.z * center.z + p.w < -radius * lengths[i]) { outside = true; break; }
+        }
+        if (outside) continue;
         auto it = canim.find(e.uid);
         if (useHero && e.kind == 0 && it != canim.end() && it->second.cur >= 0 && (e.flying ? hawkRig.ok : wolfRig.ok)) {
             if (e.flying) DrawHawkRig(g, e, it->second); else DrawWolfRig(g, e, it->second);
@@ -636,10 +745,11 @@ void Renderer::DrawWorld(const Game& g) {
         else if (e.kind == 6) DrawTroll(g, e);
         else DrawWolf(g, e);
     }
+    bridgeActorOffset={};
     if (useHero) DrawCorpses(g);
     DrawRocks(g);
     DrawShocks(g);
-    DrawPlayer(g);
+    bridgeActorOffset=playerBridgeOffset;DrawPlayer(g);bridgeActorOffset={};
     DrawArrows(g);
 }
 
@@ -650,15 +760,26 @@ float Renderer::GroundAt(const Game& g, float x, float z) const {      // top of
     return (float)(levelRows - g.lvl.surf[col]);
 }
 
-void Renderer::DrawHudWorld(const Game& g, float s, float offX, float offY) {
+void Renderer::DrawHudWorld(Game& g, float s, float offX, float offY) {
     if (g.state == State::Title) return;
     auto ToHud = [&](Vector3 p) {
         Vector2 v = GetWorldToScreenEx(p, cam, GetRenderWidth(), GetRenderHeight());
         return Vector2{ (v.x - offX) / s, (v.y - offY) / s };
     };
+    auto ActorOffset=[&](int uid){auto it=enemyBridgeOffsets.find(uid);return it==enemyBridgeOffsets.end()?Vector3{}:it->second;};
+    if (g.state == State::Playing && g.banner <= 0 && (!g.heavyHint[0] || !g.heavyHint[1])) {
+        for (const Enemy& e : g.enemies) {
+            if (!e.alive || (e.kind != 5 && e.kind != 6) || g.heavyHint[e.kind - 5]) continue;
+            Vector3 center = Vector3Add(W(e.box.x + e.box.w * 0.5f, e.box.y + e.box.h * 0.5f), ActorOffset(e.uid));
+            Vector2 screen = GetWorldToScreenEx(center, cam, GetRenderWidth(), GetRenderHeight());
+            if (screen.x < 0 || screen.x >= GetRenderWidth() || screen.y < 0 || screen.y >= GetRenderHeight()) continue;
+            g.ShowHeavyHint(e);
+            break;
+        }
+    }
     for (const auto& e : g.enemies) {                    // auto-aim target: corner brackets (gold = locked with Tab)
         if (e.uid != g.curTarget || !e.alive) continue;
-        Vector2 a = ToHud(W(e.box.x - 4, e.box.y - 4, 0)), b = ToHud(W(e.box.x + e.box.w + 4, e.box.y + e.box.h + 4, 0));
+        Vector2 a = ToHud(Vector3Add(W(e.box.x - 4, e.box.y - 4, 0),ActorOffset(e.uid))), b = ToHud(Vector3Add(W(e.box.x + e.box.w + 4, e.box.y + e.box.h + 4, 0),ActorOffset(e.uid)));
         float x0 = std::min(a.x, b.x), x1 = std::max(a.x, b.x), y0 = std::min(a.y, b.y), y1 = std::max(a.y, b.y);
         float k = 4 + 1.5f * std::sin(g.time * 8);
         x0 -= k * 0.3f; x1 += k * 0.3f; y0 -= k * 0.3f; y1 += k * 0.3f;
@@ -671,10 +792,18 @@ void Renderer::DrawHudWorld(const Game& g, float s, float offX, float offY) {
     }
     for (const auto& e : g.enemies) {
         if (e.hp >= e.maxHp) continue;
-        Vector2 a = ToHud(W(e.box.x, e.box.y - 10, 0)), b = ToHud(W(e.box.x + e.box.w, e.box.y - 10, 0));
+        Vector2 a = ToHud(Vector3Add(W(e.box.x, e.box.y - 10, 0),ActorOffset(e.uid))), b = ToHud(Vector3Add(W(e.box.x + e.box.w, e.box.y - 10, 0),ActorOffset(e.uid)));
         float w = std::max(14.0f, b.x - a.x);
         DrawRectangle((int)a.x, (int)a.y, (int)w, 3, { 30, 10, 10, 200 });
         DrawRectangle((int)a.x, (int)a.y, (int)(w * std::max(0.0f, e.hp / e.maxHp)), 3, e.elite ? Color{ 255, 200, 60, 255 } : Color{ 230, 60, 60, 255 });
+    }
+    for (const auto& l : g.loot) {                        // names over gear near the hero, in the rarity colour
+        if (std::fabs(l.pos.x - (g.pl.box.x + g.pl.box.w / 2)) > 230 || std::fabs(l.pos.y - g.pl.box.y) > 130 || l.age < 0.4f) continue;
+        Vector2 p = ToHud(W(l.pos.x, l.pos.y - 34, 0.25f));
+        const std::string n = items::Name(l.it);
+        const int w = MeasureText(n.c_str(), 10);
+        DrawRectangle((int)p.x - w / 2 - 3, (int)p.y - 2, w + 6, 13, { 0, 0, 0, 150 });
+        DrawText(n.c_str(), (int)p.x - w / 2, (int)p.y, 10, items::RarityColor(l.it.rarity));
     }
     for (const auto& t : g.texts) {
         Vector2 p = ToHud(W(t.pos.x, t.pos.y, 0.5f));
@@ -689,6 +818,8 @@ void Renderer::Draw(Game& g) {
     frameDt = GetFrameTime();
     if (IsKeyPressed(KEY_F3)) useSprites = !useSprites;
     if (!built || g.lvl.seed != builtSeed || g.lvl.depth != builtDepth) Build(g);
+    UpdateGuardianTurns(g);
+    UpdateBridges(g);
     int sw = GetRenderWidth(), sh = GetRenderHeight();   // real framebuffer size (Windows display scaling)
     // supersampling by graphics quality: Low 1x, High up to 2x within ~4K internally, Ultra 2x (up to ~6K)
     const int q = std::clamp(g.gfxQuality, 0, 2);
@@ -706,9 +837,11 @@ void Renderer::Draw(Game& g) {
     }
     const Player& p = g.pl;
     if (p.onGround) runPhase += std::fabs(p.vel.x) * frameDt * 0.055f;
+    bridgeActorOffset=playerBridgeOffset;
     if (g.state != State::Title) UpdateCape(g);
     if (IsKeyPressed(KEY_F4)) useHero = !useHero;
     if (heroOk && useHero && g.state != State::Title) UpdateHero(g);
+    bridgeActorOffset={};
     if (useHero) UpdateCreatures(g);
 
     SetupFrame(g);
@@ -764,7 +897,8 @@ void Renderer::Draw(Game& g) {
     BeginDrawing();
     ClearBackground(BLACK);
     Vector2 texel = { 1.0f / sw, 1.0f / sh };
-    SetShaderValue(post, locPostTexel, &texel, SHADER_UNIFORM_VEC2);
+    const Shader post = q == 0 ? postLow : postFull;
+    SetShaderValue(post, GetShaderLocation(post, "texel"), &texel, SHADER_UNIFORM_VEC2);
     {
         auto U = [&](const char* n, const void* v, int t) { SetShaderValue(post, GetShaderLocation(post, n), v, t); };
         float focus = Vector3Distance(cam.position, cam.target), nearP = 0.1f, farP = 600.0f, blurPx = 11.0f * sh / 720.0f;
