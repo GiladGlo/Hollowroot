@@ -11,15 +11,60 @@ const SpellDef SPELLS[NSPELL] = { { "Firebolt",       12, 0.6f,  { 255, 130,  40
 
 // ---------------------------------------------------------------- flow
 
+namespace {
+constexpr double menuSpeed = 40.0;
+constexpr double turnSeconds = 1.0;
+}
+
+void Game::UpdateMenuCamera(float dt) {
+    // Keep the scrolling pace through the level and ease into each turnaround.
+    const double left = VW * 0.5;
+    const double width = std::max(1.0, lvl.PixelW() - VW - left);
+    const double ramp = std::min(turnSeconds, width / menuSpeed);
+    const double halfLoop = width / menuSpeed + ramp;
+    menuPanSeconds = std::fmod(menuPanSeconds + dt, 2 * halfLoop);
+    const double t = std::min(menuPanSeconds, 2 * halfLoop - menuPanSeconds);
+    double distance = menuSpeed * (t - ramp * 0.5);
+    if (t < ramp) distance = menuSpeed * t * t / (2 * ramp);
+    else if (t > halfLoop - ramp) {
+        double remaining = halfLoop - t;
+        distance = width - menuSpeed * remaining * remaining / (2 * ramp);
+    }
+    cam.x = float(left + distance);
+
+    // Sample the walking surface across the frame so individual ledges do not jerk the view.
+    const float center = cam.x / TILE;
+    constexpr float radius = 8.5f;
+    float totalHeight = 0, totalWeight = 0;
+    for (int c = std::max(0, int(center - radius)); c <= std::min(lvl.w - 1, int(center + radius)); ++c) {
+        int row = lvl.surf[c];
+        for (const auto& bridge : lvl.bridges) {
+            if (c >= bridge.x0 && c <= bridge.x1) { row = bridge.row; break; }
+        }
+        if (row < 0) continue;
+        float offset = (c + 0.5f - center) / radius;
+        float weight = std::max(0.f, 1.f - offset * offset);
+        weight *= weight;
+        totalWeight += weight;
+        const float height = TILE * row - pl.box.h * 0.5f - 20.f;
+        totalHeight += weight * std::clamp(height, VH / 2.f - 260.f, lvl.PixelH() - VH / 2.f);
+    }
+    if (totalWeight > 0)
+        cam.y = totalHeight / totalWeight;
+}
+
 void Game::Init() {
     state = State::Title;
     rng = rpg::Rng(fixedSeed ? fixedSeed : std::random_device{}());   // --seed N: repeatable levels for tests
     runSeed = (uint32_t)rng.Int(1, 1 << 30);
     lvl = world::Generate(runSeed, 1);   // background for title screen
-    cam = { lvl.start.x + 200, lvl.PixelH() - VH / 2.0f };
+    menuPanSeconds = (lvl.start.x + 200 - VW * 0.5) / menuSpeed + turnSeconds * 0.5;
+    cam.y = lvl.start.y - pl.box.h * 0.5f - 20.f;
+    UpdateMenuCamera(0);
 }
 
 void Game::NewGame() {                                           // a new game from the title: level 1, no spells, no skills, no campfire
+    throne = {};
     pl = Player{};
     restDepth = 0; wakeDepth = 0; lostXp = 0; lockUid = -1;
     StartRun();
@@ -60,6 +105,7 @@ void Game::StartRun() {
     const int wakeAt = wakeDepth > 0 ? std::min(wakeDepth, std::max(1, restDepth)) : std::max(1, restDepth);   // the last campfire, or easier ground
     wakeDepth = 0;
     EnterDepth(wakeAt);
+    if (throne.checkpoint && wakeAt==9) EnterThroneTerrace();
     if (restDepth > 0 && wakeAt == restDepth) Notice(TextFormat("You wake by the campfire at depth %d", wakeAt), { 255, 200, 120, 255 });
     else if (restDepth > 0) Notice(TextFormat("Back to depth %d to grow stronger.  Your campfire waits at depth %d", wakeAt, restDepth), { 255, 200, 120, 255 });
     state = State::Playing;
@@ -156,10 +202,13 @@ void Game::DebugJumpRegion() {                                 // F9: title -> n
 }
 
 void Game::EnterDepth(int d) {
+    throne.active=false; throne.ward=false; throne.won=false; throne.marks.clear();
     depth = d;
     lvl = world::Generate(runSeed + (uint32_t)d * 101u, d);
     threat = rpg::Threat(depth, pl.level);
     enemies.clear(); arrows.clear(); rocks.clear(); orbs.clear(); parts.clear(); texts.clear(); bolts.clear(); scrolls.clear(); fx.clear(); loot.clear(); pl.heartUsed = false;
+    pursuitWidth=0; pursuitCooldown=0; wizardIntroComplete=false;
+    PlaceWizardEncounter();
     waveDone.assign(lvl.spawns.size(), false);
     pl.box.x = lvl.start.x - pl.box.w / 2;
     pl.box.y = lvl.start.y - pl.box.h;
@@ -175,12 +224,21 @@ void Game::EnterDepth(int d) {
     depthKills = 0; levelScrollDropped = false;
     PlaceCampfire();
     PlaceRemains();
-    shocks.clear(); lairHint = false; heavyHint[0] = heavyHint[1] = false; flashT = 0; thunderT = 4;
+    shocks.clear(); lairHint = false; lairStir = false; heavyHint[0] = heavyHint[1] = false; flashT = 0; thunderT = 4;
     if (lvl.lair.on) SpawnGolem();
 }
 
 void Game::Update(float dt) {
     time += dt;
+    if (releaseT >= 0) {                                           // the released soul's scene runs alongside play
+        const float before = releaseT;
+        releaseT += dt;
+        if (before < 0.35f && releaseT >= 0.35f) Sfx("soul_voice", remains, 1.0f);
+        if (before < 2.3f && releaseT >= 2.3f) Sfx("soul_rise", remains, 0.7f);
+        if (before < 6.6f && releaseT >= 6.6f) Sfx("soul_chime", { remains.x, remains.y - 200 }, 0.6f, 1.25f);
+        if (before < 7.0f && releaseT >= 7.0f && Blessed()) Notice("Soul's Blessing: +10% XP for the rest of this depth", { 170, 215, 255, 255 });
+        if (releaseT > RELEASE_LEN) releaseT = -2;
+    }
     if (IsKeyPressed(KEY_F5)) {                                   // cycle graphics quality
         gfxQuality = (gfxQuality + 1) % 3; SaveSettings();
         const char* q[3] = { "Low", "High", "Ultra" };
@@ -188,9 +246,17 @@ void Game::Update(float dt) {
     }
     switch (state) {
     case State::Title:
-        cam.x += 40 * dt;
-        if (cam.x > lvl.PixelW() - VW) cam.x = VW / 2.0f;
+        UpdateMenuCamera(dt);
         if (ctlOpen) { UpdateControls(dt); return; }
+        if (quitAsk) {                                             // "Quit Hollowroot?": ENTER / Y quits, ESC / N stays; or click a button
+            const bool click = IsMouseButtonPressed(MOUSE_BUTTON_LEFT);
+            if (IsKeyPressed(KEY_LEFT) || IsKeyPressed(KEY_A) || IsKeyPressed(KEY_RIGHT) || IsKeyPressed(KEY_D) || IsKeyPressed(KEY_TAB)) { quitSel = 1 - quitSel; SfxUi("ui_move", 0.5f); }
+            for (int i = 0; i < 2; ++i) if (CheckCollisionPointRec(VMouse(), QuitBtn(i)) && (click || GetMouseDelta().x != 0 || GetMouseDelta().y != 0)) quitSel = i;
+            const bool enter = IsKeyPressed(KEY_ENTER) || IsKeyPressed(KEY_SPACE);
+            if (IsKeyPressed(KEY_Y) || (click && CheckCollisionPointRec(VMouse(), QuitBtn(0))) || (enter && quitSel == 0)) { wantQuit = true; return; }
+            if (IsKeyPressed(KEY_ESCAPE) || IsKeyPressed(KEY_N) || (click && CheckCollisionPointRec(VMouse(), QuitBtn(1))) || (enter && quitSel == 1)) { quitAsk = false; SfxUi("ui_back", 0.6f); }
+            return;
+        }
         if (!titleOpts && !titleCredits && IsKeyPressed(KEY_C)) { OpenControls(); return; }
         if (IsKeyPressed(KEY_O)) { titleOpts = !titleOpts; SfxUi(titleOpts ? "ui_open" : "ui_back", 0.6f); }
         if (!titleOpts && IsKeyPressed(KEY_K)) { titleCredits = !titleCredits; SfxUi(titleCredits ? "ui_open" : "ui_back", 0.6f); }
@@ -199,7 +265,10 @@ void Game::Update(float dt) {
         if (IsKeyPressed(KEY_F9)) { DebugJumpRegion(); return; }     // debug: start a run in the Crystal Caves
         if (IsKeyPressed(KEY_ENTER) && !IsKeyDown(KEY_LEFT_ALT) && !IsKeyDown(KEY_RIGHT_ALT)) NewGame();
         else if (IsKeyPressed(KEY_L)) OpenSlots(false);
-        else if (IsKeyPressed(KEY_ESCAPE)) wantQuit = true;
+        else if (IsKeyPressed(KEY_ESCAPE)) { quitAsk = true; quitSel = 1; SfxUi("ui_open", 0.6f); }   // STAY is the default
+        return;
+    case State::Victory:
+        if (IsKeyPressed(KEY_ENTER) || ctl::Pressed(ctl::A_INTERACT)) { throne={}; state=State::Title; }
         return;
     case State::Slots:
         UpdateSlots(dt);
@@ -303,8 +372,10 @@ void Game::Update(float dt) {
     shake  = std::max(0.0f, shake - dt);
 
     UpdatePlayer(dt);
-    UpdateWaves();
+    if (!lvl.throneTerrace) { UpdateWaves(); UpdatePursuit(dt); }
+    UpdateThrone(dt);
     UpdateEnemies(dt);
+    if (state==State::Victory) return;
     UpdateProjectiles(dt);
     UpdateSpells(dt);
     UpdateClimbs(dt);
@@ -337,6 +408,11 @@ void Game::Update(float dt) {
     }
     camLift += (wantLift - camLift) * std::min(1.0f, 2.5f * dt);
     float tx = pc.x + pl.facing * 40, ty = pc.y - 20 - camLift;
+    if(lvl.throneTerrace) {
+        ty=20*TILE-60.f; // Jumps must not push the boss's feet behind the HUD.
+        if(throne.active)for(const auto& e:enemies)if(e.kind==HollowKing)
+            tx=(pc.x+Center(e.box).x)*.5f;
+    }
     float k = std::min(1.0f, 6.0f * dt);
     cam.x += (tx - cam.x) * k;
     cam.y += (ty - cam.y) * k;
@@ -353,9 +429,10 @@ void Game::Update(float dt) {
     }
     // Exit portal
     Vec feet = { pc.x, pl.box.y + pl.box.h };
-    if (std::fabs(feet.x - lvl.exit.x) < 22 && std::fabs(feet.y - lvl.exit.y) < 40) {
+    if (!lvl.throneTerrace && std::fabs(feet.x - lvl.exit.x) < 22 && std::fabs(feet.y - lvl.exit.y) < 40) {
         pl.hp = std::min(pl.st.MaxHp(), pl.hp + pl.st.MaxHp() * 0.3f);
-        EnterDepth(depth + 1);
+        if (depth==9 && !lvl.throneTerrace) EnterThroneTerrace();
+        else if (!lvl.throneTerrace) EnterDepth(depth + 1);
         SfxUi("portal", 0.9f);
     }
 
@@ -453,7 +530,7 @@ void Game::Sim(float seconds, int startDepth) {
             ds[std::min(depth, 15)].entries++; ds[std::min(depth, 15)].entryLevel += pl.level;
         }
     }
-    std::string out = TextFormat("SIM %.0fs: kills %d, enemy self-falls %d, climbs %d (failed %d), stuck-seconds %d, player deaths %d, max depth %d, level %d, spells %d%d%d%d, casts fire %d frost %d chain %d root %d\n", seconds, kills, statFalls, statClimbs, statClimbFails, statStuck, deaths, maxDepth, pl.level,
+    std::string out = TextFormat("SIM %.0fs: kills %d, enemy self-falls %d, lava self-deaths %d, climbs %d (failed %d), stuck-seconds %d, player deaths %d, max depth %d, level %d, spells %d%d%d%d, casts fire %d frost %d chain %d root %d\n", seconds, kills, statFalls, statLava, statClimbs, statClimbFails, statStuck, deaths, maxDepth, pl.level,
                   pl.spellRank[0], pl.spellRank[1], pl.spellRank[2], pl.spellRank[3], statCasts[0], statCasts[1], statCasts[2], statCasts[3]);
     out += TextFormat("retreats to an easier depth after 3 deaths in a row: %d\n", retreats);
     out += TextFormat("final stats STR %d DEX %d INT %d VIT %d AGI %d  blade %d  fire arrows %d/%d\n", pl.st.str, pl.st.dex, pl.st.intl, pl.st.vit, pl.st.agi, pl.swordTier, pl.fireArrows, pl.fireArrowCap);
@@ -496,7 +573,7 @@ int Game::TestExit(int d) {
     for (int f = 0; f < 60 * 90; ++f) {
         enemies.clear(); rocks.clear(); shocks.clear(); pl.hp = pl.st.MaxHp(); pl.stamina = pl.st.MaxStamina();
         Update(1.0f / 60);
-        if (depth != d) { std::printf("exit test depth %d: out in %.1f s -> depth %d\n", d, f / 60.0f, depth); return 0; }
+        if (depth != d || (d==9 && lvl.throneTerrace)) { std::printf("exit test depth %d: out in %.1f s -> depth %d%s\n", d, f / 60.0f, depth,lvl.throneTerrace?" Throne Terrace":""); return 0; }
         if (std::getenv("EXIT_DEBUG") && f % 15 == 0 && f < 60 * 20) std::printf("  f%d x %.0f y %.0f vx %.0f vy %.0f ground %d hang %d under %d\n", f, pl.box.x, pl.box.y + pl.box.h, pl.vel.x, pl.vel.y, pl.onGround, pl.hanging, pl.hangUnder);
         if (f == 0 && std::getenv("EXIT_DEBUG")) for (int y = lvl.featRow - 2; y < lvl.h; ++y) { std::string row; for (int x = lvl.featX - 4; x < lvl.w; ++x) row += lvl.At(x, y) == world::Solid ? '#' : lvl.At(x, y) == world::Platform ? '=' : '.'; std::printf("  %2d %s\n", y, row.c_str()); }
         if (f % 300 == 0) std::printf("  t=%ds col %d row %.1f ground %d hang %d (feature %d..%d, lip row %d, exit col %d)\n", f / 60, (int)(Center(pl.box).x / TILE),

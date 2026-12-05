@@ -44,7 +44,7 @@ void Game::BalanceReport() {
                     auto& a = agg[key]; a.hp += e.maxHp; a.dmg += e.dmg; a.n++;
                 }
             }
-            if (d >= 4 && d <= 6) { auto& a = agg["golem (lair boss)"]; a.hp = (260.0f) * rpg::EnemyMult(th); a.dmg = 16.0f * rpg::EnemyHitMult(th); a.n = 1; }
+            if (d >= 4 && d <= 6) { auto& a = agg["golem (lair boss)"]; a.hp = 650.0f * rpg::EnemyMult(th) / 0.2f; a.dmg = 19.0f * rpg::EnemyHitMult(th); /* HP shown as armoured-equivalent */ a.n = 1; }
             for (auto& [k, a] : agg) {
                 const float hp = (float)(a.hp / a.n), dm = (float)(a.dmg / a.n) * (1 - red);
                 out += TextFormat("   %-18s HP %5.0f  hit %4.0f | sword hits %4.1f  arrows %4.1f  bolts %4.1f | hits to kill hero %4.1f\n",

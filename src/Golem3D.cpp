@@ -55,7 +55,7 @@ void Renderer::DrawGolem(const Game& g, const Enemy& e) {
     if (asleep) { aL1 = aR1 = 0.5f; aL2 = aR2 = 1.2f; }
     else if (e.ai == Enemy::Windup && e.bstate == 1) { float u = U(0.85f); aL1 = aR1 = 0.15f + 2.75f * u; aL2 = aR2 = 0.35f + 0.2f * u; lean = 0.12f - 0.3f * u; }
     else if (e.ai == Enemy::Recover && e.bstate == 1) { aL1 = aR1 = 1.25f; aL2 = aR2 = 0.25f; lean = 0.55f; drop = 0.25f; }
-    else if (e.ai == Enemy::Windup && e.bstate == 3) { float u = U(0.65f); aR1 = 0.15f - 2.4f * u; aR2 = 0.3f; lean = 0.12f - 0.15f * u; }
+    else if (e.ai == Enemy::Windup && e.bstate == 3) { float u = U(std::max(0.55f, e.shardWindup)); aR1 = 0.15f - 2.4f * u; aR2 = 0.3f; lean = 0.12f - 0.15f * u; }
     else if (e.ai == Enemy::Recover && e.bstate == 3) { aR1 = 1.5f; aR2 = 0.1f; lean = 0.3f; }
     else if (e.ai == Enemy::Windup && e.bstate == 4) { float u = U(0.55f); aR1 = 0.15f - 0.8f * u; aR2 = 0.35f + 1.3f * u; lean = 0.12f - 0.1f * u; }
     else if (e.ai == Enemy::Recover && e.bstate == 4) { aR1 = 1.55f; aR2 = 0.05f; lean = 0.35f; }
@@ -129,7 +129,9 @@ void Renderer::DrawGolem(const Game& g, const Enemy& e) {
     // Unequal craggy shoulders and long stone arms, with only sparse crystal growth.
     for (int sd : { -1, 1 }) {
         const float side = (float)sd;
-        const float a1 = sd > 0 ? aR1 : aL1, a2 = sd > 0 ? aR2 : aL2;
+        const bool shardPose = e.bstate == 3 && (e.ai == Enemy::Windup || e.ai == Enemy::Recover);
+        const bool activeArm = shardPose ? sd == e.facing : sd > 0;
+        const float a1 = activeArm ? aR1 : aL1, a2 = activeArm ? aR2 : aL2;
         const Vector3 sh = B({ -0.44f, 2.18f, side * 0.84f });
         const Vector3 shoulderSize = { sd > 0 ? 0.95f : 0.80f, sd > 0 ? 0.77f : 0.64f, 0.79f };
         const Vector3 shoulderRot = { 0.18f * side, 0.12f * side, -lean + 0.26f * side };
@@ -147,6 +149,17 @@ void Renderer::DrawGolem(const Game& g, const Enemy& e) {
         const Vector3 handSize = { sd > 0 ? 0.76f : 0.69f, 0.64f, 0.70f };
         const Vector3 handRot = { 0.20f, side * 0.19f, 0.19f * side };
         Stone(fist, handSize, dark, handRot);
+        if (activeArm && e.ai == Enemy::Windup && e.bstate == 3 && !shadowPass) {
+            float rise = U(std::max(0.55f, e.shardWindup));
+            float flash = e.shardAimLocked ? 1.0f : 0.25f + 0.35f * rise;
+            Surface(true, flash);
+            for (int k = -1; k <= 1; ++k) {
+                Vector3 at = Vector3Add(fist, { k * 0.34f, 0.64f + rise * 0.22f - std::abs(k) * 0.10f, side * 0.25f });
+                Matrix m = MatrixMultiply(MatrixScale(0.18f, 0.48f, 0.18f), MatrixRotateZ(-k * 0.23f));
+                m = MatrixMultiply(m, MatrixTranslate(at.x, at.y, at.z));
+                Part(golemQuartz, MatrixMultiply(m, root), Mix(crys, WHITE, flash * 0.85f), flash);
+            }
+        }
         Veins(fist, handSize, handRot, 0.8f);
         for (int k = 0; k < 4; ++k)
             Stone(Vector3Add(fist, { 0.20f + 0.04f * H(k, sd), -0.02f, (k - 1.5f) * 0.145f }),
@@ -155,6 +168,18 @@ void Renderer::DrawGolem(const Game& g, const Enemy& e) {
         Crystal(Vector3Add(sh,{0.23f,0.13f,side*0.22f}),0.17f,0.048f,{side*0.32f,0,-0.60f},seamEm);
         Crystal(Vector3Add(fist,{0.09f,0.19f,side*0.18f}),0.105f,0.035f,{side*0.22f,0,-0.48f},seamEm);
 
+    }
+    if (!shadowPass && e.orbitA > 0 && e.home != 0) {
+        float progress = 1.0f - e.orbitA / GolemEchoDelay;
+        float glow = 0.35f + 0.65f * std::fabs(std::sin(progress * PI * 1.5f));
+        for (int side : { -1, 1 }) {
+            Vector3 from = { side * 0.35f, 0.025f, 0.28f };
+            for (int k = 1; k <= 5; ++k) {
+                Vector3 to = { side * (0.35f + k * 0.47f), 0.025f, k % 2 ? 0.48f : 0.16f };
+                Segment(from, to, 0.06f, 0.10f, Mix(crys, WHITE, glow * 0.5f), glow);
+                from = to;
+            }
+        }
     }
     if(!shadowPass){float zero=0;SetShaderValue(lit,locSurfaceDetail,&zero,SHADER_UNIFORM_FLOAT);SetShaderValue(lit,locSurfaceGloss,&zero,SHADER_UNIFORM_FLOAT);SetShaderValue(lit,locEnemyFill,&zero,SHADER_UNIFORM_FLOAT);SetShaderValue(lit,locMineralGlow,&zero,SHADER_UNIFORM_FLOAT);}
 

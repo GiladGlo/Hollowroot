@@ -52,7 +52,7 @@ void Game::UpdateSentinel(Enemy& e, float dt) {
     const bool held = e.freezeT > 0 || e.stunT > 0;
     const float dx = pc.x - ec.x, adx = std::fabs(dx), ady = std::fabs(pc.y - ec.y);
     const int toward = dx < 0 ? -1 : 1;
-    const bool sees = adx < 520 && ady < 620 && state == State::Playing;   // heavies notice a hero high above (and throw)
+    const bool sees = adx < BOW_RANGE && ady < 620 && state == State::Playing;   // heavies notice a hero high above (and throw)
     const float slow = e.slowT > 0 ? 0.55f : 1.0f;
     const float rage = e.hp < e.maxHp * 0.4f ? 1.25f : 1.0f;            // cracked and glowing: quicker below 40%
     if (held) { e.vel.x = 0; if (e.ai == Enemy::Windup) e.aiT += dt; }  // frozen mid-swing: the swing waits
@@ -119,7 +119,7 @@ void Game::UpdateTroll(Enemy& e, float dt) {
     const bool held = e.freezeT > 0 || e.stunT > 0;
     const float dx = pc.x - ec.x, adx = std::fabs(dx), ady = std::fabs(pc.y - ec.y);
     const int toward = dx < 0 ? -1 : 1;
-    const bool sees = adx < 520 && ady < 620 && state == State::Playing;   // heavies notice a hero high above (and throw)
+    const bool sees = adx < BOW_RANGE && ady < 620 && state == State::Playing;   // heavies notice a hero high above (and throw)
     const float slow = e.slowT > 0 ? 0.55f : 1.0f;
     if (held) { e.vel.x = 0; if (e.ai == Enemy::Lunge && e.bstate == 1) { e.ai = Enemy::Recover; e.aiT = 0.5f; } }
     else if (HeavyMove(e, dt)) {}
@@ -133,7 +133,7 @@ void Game::UpdateTroll(Enemy& e, float dt) {
                 Vec hand = { ec.x + e.facing * 16.0f * e.scale, e.box.y - 6 };
                 float T = std::clamp(adx / 300.0f, 0.55f, 1.3f) + std::max(0.0f, ec.y - pc.y - 60.0f) / 700.0f;   // high targets: a taller arc that comes down on them
                 Vec tgt = { pc.x + pl.vel.x * T * 0.45f + rng.Float(-12, 12), pc.y };
-                Rock r; r.pos = hand; r.dmg = e.dmg * 0.9f; r.type = 3;
+                Rock r; r.pos = hand; r.dmg = e.dmg * 0.9f; r.type = 3; r.origin = hand; r.range = BOW_RANGE;
                 r.vel = { (tgt.x - hand.x) / T, (tgt.y - hand.y) / T - 0.5f * ROCK_G * T };
                 r.spin = rng.Float(-8, 8);
                 rocks.push_back(r);
@@ -218,7 +218,7 @@ bool Game::HeavyMove(Enemy& e, float dt) {
             Vec hand = { ec.x, e.box.y - 10 };
             const float T = std::clamp(std::fabs(pc.x - hand.x) / 300.0f, 0.6f, 1.3f) + std::max(0.0f, hand.y - pc.y - 60.0f) / 700.0f;
             Vec tgt = { pc.x + pl.vel.x * T * 0.4f, pc.y };
-            Rock r; r.pos = hand; r.dmg = e.dmg * 0.9f; r.type = 3; r.spin = rng.Float(-6, 6);
+            Rock r; r.pos = hand; r.dmg = e.dmg * 0.9f; r.type = 3; r.origin = hand; r.range = BOW_RANGE; r.spin = rng.Float(-6, 6);
             r.vel = { (tgt.x - hand.x) / T, (tgt.y - hand.y) / T - 0.5f * ROCK_G * T };
             rocks.push_back(r);
             Sfx("throw", hand, 1.0f, 0.45f);
@@ -291,7 +291,7 @@ void Game::HeavyChase(Enemy& e, float dt, int toward, bool walk, float adx, floa
             return;
         }
         const bool unreachable = rise > 190 || ((ledge != 0 || step > 3) && adx > 270);
-        if (unreachable && adx < 520 && e.throwCd <= 0) {
+        if (unreachable && adx < BOW_RANGE && e.throwCd <= 0) {
             e.ai = Enemy::Windup; e.bstate = e.kind == 6 ? 3 : 7; e.aiT = e.kind == 6 ? 0.75f : 0.9f; e.vel.x = 0;
             e.throwCd = 3.0f;
             Burst({ Center(e.box).x + toward * 20.0f, e.box.y + e.box.h }, { 130, 120, 105, 255 }, 10, 140);

@@ -20,13 +20,19 @@ class Renderer {
 public:
     void Init();
     void DebugBridgeCenter(Game& g,int index);
+    int CheckGearLayout(Game& g);
+    int CheckPursuit(Game& g,int depth);
+    int CheckWizard(Game& g,int depth,bool jump);
     bool CheckGolemModels();
     bool CheckHawkModels();
     void DebugHawk(Game& g,int phase);
     bool CheckRuinsAnatomy();
     void Unload();
     void Draw(Game& g);          // renders a full frame (Begin/EndDrawing inside)
+    void Warm(const Game& g) { if (!built) Build(g); }   // build the level's meshes up front (behind the loading screen)
     const char* shotPath = nullptr;
+    const char* levelHashPath = nullptr;       // --levelhash: write a hash of the built level geometry (refactor check)
+    void WriteLevelHash() const;
     bool cypressCloseup = false; // inspect the nearest cypress at full height
     bool guardianTurnPreview = false; // explicit turn inspection mode
     bool creatureCloseup = false; // optional inspection camera for creature screenshots
@@ -58,7 +64,44 @@ private:
     struct Mote  { Vector3 p; float phase; };
     struct Tri3  { Vector3 a, b, c; Color col; };
 
+    void BuildHollowKing();
+    void DrawHollowKing(const Game&,const Enemy&);
+    void DrawThroneTerrace(const Game&);
+    void DrawThroneSignals(const Game&);
+    void DrawThroneMagic(const Game&);
+    void BuildThroneSeal();
+    void BuildThroneMasonry();
+    Model throneSeal{};
+    Model throneMasonry{};
+    Model throneRuneStone{},throneChevronGlow{};
+    std::vector<Vector4> throneRuneStones;
+    void DrawThroneRuneStones(const Game&);
+    float throneWardBlend=0;
+    Model kingModels[14]{};
+    Model kingSwordBlade{},kingSwordRunes{};
+    std::vector<float> kingCapeBase;
+    Texture2D kingClothTex{};
+    Texture2D kingMetalTextures[2]{};
+    Shader throneSky{};
+    void BuildThroneStorm();
+    void DrawThroneSky(const Game&);
+    Texture2D kingBar{};
     void Build(const Game& g);
+    struct LevelCtx;   // level-building context (R3DLevel.h)
+    struct ChunkCtx;
+    void BuildChunkTerrain(LevelCtx& lc, ChunkCtx& kc);      // R3DLevelTerrain.cpp
+    void BuildChunkProps(LevelCtx& lc, ChunkCtx& kc);        // R3DLevelProps.cpp
+    void BuildForestChunk(LevelCtx& lc, ChunkCtx& kc);       // R3DLevelForest.cpp
+    void BuildForegroundFoliage(LevelCtx& lc, ChunkCtx& kc);
+    void BuildFarForest(LevelCtx& lc, r3d::MB& fm);
+    void BuildCaveChunk(LevelCtx& lc, ChunkCtx& kc);         // R3DLevelCaves.cpp
+    void BuildCaveForeground(LevelCtx& lc, ChunkCtx& kc);
+    void BuildFarCave(LevelCtx& lc, r3d::MB& fm);
+    void BuildCatacombChunk(LevelCtx& lc, ChunkCtx& kc);     // R3DLevelRuins.cpp
+    void BuildRuinCityChunk(LevelCtx& lc, ChunkCtx& kc);
+    void BuildFarRuins(LevelCtx& lc, r3d::MB& fm);
+    void FinishChunk(LevelCtx& lc, ChunkCtx& kc);            // R3DLevel.cpp
+    void BuildFarMountains(LevelCtx& lc, r3d::MB& fm);
     void FreeLevel();
     void ApplyShader(Shader s);
     void SetupFrame(const Game& g);
@@ -83,6 +126,9 @@ private:
     Model golemRock[10]{},golemFault[10]{},golemQuartz{};
     Texture2D golemTextures[2][2]{};
     int locMineralGlow=-1;
+    Model wizardModels[8]{};
+    void BuildWizard();
+    void DrawWizard(const Game&,const Enemy&);
     void BuildGolemModels();
     void UnloadGolemModels();
     Model ruinsEnemyMesh[9]{}; // armour, torso, muscle, face, timber, tusk, helm, goblin face
@@ -122,6 +168,14 @@ private:
     std::vector<Pit> pits;
     std::vector<Vector3> platformGlows;
     std::vector<Leaf> leaves;
+    struct RemPiece { Model m{}; Vector3 c{}; float h = 0; };   // the fallen adventurer, split into pieces that crumble (R3DSoul.cpp)
+    std::vector<RemPiece> remPieces;
+    Vector3 remGround{};
+    float remTopH = 0;
+    void BuildRemainsPieces(r3d::MB& src, Vector3 ground);
+    void DrawRemains(const Game& g);
+    void DrawSoulFx(const Game& g);
+    void DrawSoulText(const Game& g, float s, float offX, float offY);
     std::vector<Model> crumbleModels;            // rotten climbing-tree branches (drawn per frame: shake, fall, regrow)
     std::vector<Vector3> crumbleCenter;
     // particle types: 0 flame, 1 smoke, 2 spark, 3 ember (bounces), 4 debris (lit chunk, bounces), 5 dust puff, 6 droplet/fur, 7 rising mote
@@ -156,6 +210,8 @@ private:
     Vector2 sunScreen{};
     std::vector<float> chunkX0;
     Model far{};
+    Model entranceCliff{};
+    Shader cliffShader{};
     Model setPiece{};                                        // Ruins Deep: the exit / entry structures (temple, shaft, gate)
     bool built = false;
     uint32_t builtSeed = 0;
@@ -163,6 +219,8 @@ private:
 
     RenderTexture2D scene{}, shadow{}, fxRT{};               // fxRT: screen-size image for the FXAA pass
     Shader fxaa{}; int fxW = 0, fxH = 0;
+    RenderTexture2D outRT{}; int outW = 0, outH = 0;                 // Fullscreen / Borderless at a lower game resolution: the whole frame (3D + HUD)
+    int curW = 1, curH = 1;                                          // size of the frame being drawn (screen or outRT)
     int sceneW = 0, sceneH = 0;
     Camera3D cam{}, lightCam{};
     bool shadowPass = false;
@@ -177,7 +235,7 @@ private:
     void BuildTempleDoorway(r3d::MB& mb, const world::Level& L);  // Ruins3D.cpp set pieces
     void BuildStairShaft(r3d::MB& mb, const world::Level& L);
     void BuildPassageTop(r3d::MB& mb, const world::Level& L);
-    void BuildStartBarrier(r3d::MB& mb, const world::Level& L, const r3d::Palette& pal);   // the obstacle that closes the road at the left end of every map
+    void BuildStartBarrier(r3d::MB& stone, r3d::MB& props, const world::Level& L);   // the obstacle that closes the road at the left end of every map
     void BuildStairwellTop(r3d::MB& mb, const world::Level& L);
     void BuildCitadelGate(r3d::MB& mb, const world::Level& L);
 public:
@@ -283,6 +341,16 @@ private:
     // ---- skinned hero (Quaternius CC0 character + retargeted animation library)
     struct HeroAnim { std::string name; int frames = 0; float fps = 30; std::vector<Transform> pose; };
     bool heroOk = false, useHero = true;
+    struct WornSurface {
+        int mesh=-1;
+        bool active=false;
+        std::vector<float> uv;
+    };
+    WornSurface chestSurface, bootSurface;
+    int rangerShoulder=-1, shoulderBone[2]={-1,-1};
+    Matrix shoulderBind[2]{};
+    Texture2D wearableTextures[3]{};
+    void BuildWearableTextures();
     int heroOutfitPart=-1, heroHoodMesh=-1;
     int heroHairPart=-1, heroHeadBone=-1, heroSpineBone=-1;
     Matrix helmetBind{}, bowBackBind{};

@@ -124,9 +124,9 @@ struct MB {
     }
     void Blade(Vector3 base, float h, float lean, float w, Color col) {
         Vector3 l = { base.x - w, base.y, base.z }, r = { base.x + w, base.y, base.z };
-        Vector3 t = { base.x + lean, base.y + h, base.z + lean * 0.3f };
-        Tri(l, r, t, col, 255, 255, 0);
-        Tri(r, l, t, Shade(col, 0.85f), 255, 255, 0);
+        Vector3 tip = { base.x + lean, base.y + h, base.z + lean * 0.3f };
+        Tri(l, r, tip, col, 255, 255, 0);
+        Tri(r, l, tip, Shade(col, 0.85f), 255, 255, 0);
     }
     bool Empty() const { return p.empty(); }
     Mesh Build() {
@@ -458,7 +458,7 @@ void BuildRemains(MB& mb, Vector3 p, float dir, int seed);
 void Spike(MB& mb, Vector3 base, Vector3 dir, float len, float r, Color c, int seed);
 void BuildCaveLedge(MB& mb, float xa, float xb, float top, int seed, const std::function<float(float, float)>& groundUnder, std::vector<Renderer::CaveCrystal>& crystals);
 void CrystalCluster(std::vector<Renderer::CaveCrystal>& out, Vector3 p, float s, int seed, bool light);
-void BuildBridge(MB& mb, float xa, float xb, float top, int region, bool cave, int seed, std::vector<Vector3>& glowsOut, bool wornDeck);
+void BuildBridge(MB& mb, float xa, float xb, float top, int region, bool cave, int seed, std::vector<Vector3>& glowsOut, bool wornDeck, float gap0 = -1, float gap1 = -1);   // gap: a broken stretch of front hand-rope (the way down to the golem)
 extern const Color CAVE_ROCK, CAVE_ROCK_DARK, CAVE_MOSS;
 // Ruins Deep props (Ruins3D.cpp)
 extern const Color RUIN_STONE, RUIN_DARK, RUIN_MOSS, CRYPT_STONE;
@@ -482,7 +482,7 @@ void BuildLavaSource(MB& mb, float xa, float xb, float y, int seed);
 
 // ---- model kit (sculpted parts, hero part ids, transform helpers) - used by Player3D, Hero3D, Creature3D, LevelProps3D
 
-enum PM { PM_THIGH, PM_SHIN, PM_BOOT, PM_UPPER, PM_FORE, PM_HAND, PM_TORSO, PM_SKIRT, PM_HEAD, PM_HAIR, PM_SWORD, PM_BOW, PM_QUIVER, PM_ARROW, PM_HELM_0, PM_HELM_1, PM_HELM_2, PM_SWORD_0, PM_SWORD_1, PM_SWORD_2, PM_BOW_0, PM_BOW_1, PM_BOW_2, PM_COUNT };
+enum PM { PM_THIGH, PM_SHIN, PM_BOOT, PM_UPPER, PM_FORE, PM_HAND, PM_TORSO, PM_SKIRT, PM_HEAD, PM_HAIR, PM_SWORD, PM_BOW, PM_QUIVER, PM_ARROW, PM_HELM_0, PM_HELM_1, PM_HELM_2, PM_SWORD_0, PM_SWORD_1, PM_SWORD_2, PM_BOW_0, PM_BOW_1, PM_BOW_2, PM_WORN_SHIN, PM_WORN_BOOT, PM_WORN_TORSO, PM_WORN_SKIRT, PM_GOLD_SHOULDER, PM_COUNT };
 
 inline const Color kSkin{ 232, 190, 156, 255 }, kHair{ 92, 58, 34, 255 }, kTunic{ 44, 92, 162, 255 }, kVest{ 110, 76, 48, 255 }, kPants{ 66, 54, 46, 255 },
             kBoot{ 64, 44, 32, 255 }, kGlove{ 88, 60, 40, 255 }, kBelt{ 54, 36, 26, 255 }, kSteel{ 212, 218, 228, 255 }, kGold{ 214, 176, 88, 255 };

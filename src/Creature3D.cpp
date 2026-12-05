@@ -453,6 +453,18 @@ void Renderer::DrawRocks(const Game& g) {                         // thrown rock
     for (size_t i = 0; i < g.rocks.size(); ++i) {
         const Rock& r = g.rocks[i];
         Vector3 p = W(r.pos.x, r.pos.y, 0.15f);
+        if(r.type==WizardFireball) {
+            if(!shadowPass){
+                float dir=r.vel.x>0?1.f:-1.f;
+                Vector3 tail={p.x-.17f*dir,p.y+.014f,p.z};
+                const float k=.35f+.65f*r.fade;                     // shrinks and dims past half range
+                tail={p.x-.17f*dir*k,p.y+.014f,p.z};
+                Part(sphere,Box({.39f*k,.115f*k,.115f*k},tail),{255,92,25,255},1.2f*k);
+                Part(sphere,Box({.29f*k,.26f*k,.26f*k},p),{255,217,103,255},1.7f*k);
+                glows.push_back({p,.63f*k,{255,98,23,(unsigned char)(200*r.fade)}});
+            }
+            continue;
+        }
         if (r.type == 2) {                                          // golem's crystal shard: a tumbling glowing crystal lump
             if(!shadowPass){float detail=3,gloss=0.9f,fill=0.12f,glow=0.20f;SetShaderValue(lit,locSurfaceDetail,&detail,SHADER_UNIFORM_FLOAT);SetShaderValue(lit,locSurfaceGloss,&gloss,SHADER_UNIFORM_FLOAT);SetShaderValue(lit,locEnemyFill,&fill,SHADER_UNIFORM_FLOAT);SetShaderValue(lit,locMineralGlow,&glow,SHADER_UNIFORM_FLOAT);}
             float a = (3.0f - r.life) * r.spin;

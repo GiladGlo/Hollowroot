@@ -6,7 +6,17 @@
 void Game::UpdateProjectiles(float dt) {
     UpdateRocks(dt);
     UpdateShocks(dt);
-    if (lvl.lair.on && !lairHint) {                               // first time on the sinkhole bridge: tell the player how to get down
+    if (lvl.lair.on && !lairStir && GolemWaiting()) {           // nearing the golem's bridge: a deep rumble from below and a hint
+        const float pc = Center(pl.box).x / TILE;
+        if (pc > lvl.lair.x0 - 9 && pc < lvl.lair.x1 + 2 && pl.box.y + pl.box.h <= lvl.lair.bankRow * (float)TILE + 4) {
+            lairStir = true;
+            const Vec den = { (lvl.lair.x0 + lvl.lair.x1 + 1) * 0.5f * TILE, (lvl.lair.floorRow - 1.0f) * TILE };
+            Sfx("explode_big", den, 0.8f, 0.45f); Sfx("rock_smash", den, 0.7f, 0.5f); Sfx("crumble", den, 0.6f, 0.6f);
+            shake = std::max(shake, 0.35f);
+            Notice("Something stirs beneath the bridge...", { 150, 220, 255, 255 }); msgT = 3.5f;
+        }
+    }
+    if (lvl.lair.on && !lairHint && lairStir && msgT <= 0.5f) {                               // first time on the sinkhole bridge: tell the player how to get down
         const int pc = (int)(Center(pl.box).x / TILE);
         if (lvl.InLair(pc) && pl.box.y + pl.box.h <= lvl.lair.bankRow * (float)TILE + 4) {
             lairHint = true;
@@ -31,14 +41,18 @@ void Game::UpdateProjectiles(float dt) {
             if (a.hitUid[0] == e.uid || a.hitUid[1] == e.uid || a.hitUid[2] == e.uid || a.hitUid[3] == e.uid) continue;   // piercing: already hit
             const Box& b = e.box;
             if (a.pos.x >= b.x && a.pos.x <= b.x + b.w && a.pos.y >= b.y && a.pos.y <= b.y + b.h) {
-                DamageEnemy(e, a.dmg, a.crit, a.vel.x < 0 ? -0.5f : 0.5f);
+                const float fall = RangeFalloff(Dist(a.pos, a.origin), a.range);   // long shots lose their bite
+                const float adm = a.dmg * fall;
+                weakHit = fall < 0.6f;
+                DamageEnemy(e, adm, a.crit && fall > 0.6f, a.vel.x < 0 ? -0.5f * fall : 0.5f * fall);
+                weakHit = false;
                 Burst(a.pos, { 230, 220, 200, 255 }, 4, 90);
                 if (a.fire) {                                           // fire arrow: burns; a full draw bursts into a small blaze
-                    Ignite(e, 3.0f, a.dmg * 0.3f);
+                    Ignite(e, 3.0f, adm * 0.3f);
                     Burst(a.pos, { 255, 140, 40, 255 }, 8, 120);
                     if (a.charge >= 0.98f) {
                         for (auto& o : enemies)
-                            if (o.alive && &o != &e && Dist(Center(o.box), a.pos) < 56 + o.box.w / 2) { DamageEnemy(o, a.dmg * 0.4f, false, a.vel.x < 0 ? -0.4f : 0.4f); Ignite(o, 2.0f, a.dmg * 0.2f); }
+                            if (o.alive && &o != &e && Dist(Center(o.box), a.pos) < 56 + o.box.w / 2) { DamageEnemy(o, adm * 0.4f, false, a.vel.x < 0 ? -0.4f : 0.4f); Ignite(o, 2.0f, adm * 0.2f); }
                         SpellFx f; f.id = ++fxIds; f.kind = FX_EXPLODE; f.a = a.pos; f.life = 0.3f; f.rank = 1; fx.push_back(f);
                         Sfx("explode", a.pos, 0.45f, 1.2f);
                         shake = std::max(shake, 0.04f);
@@ -70,7 +84,7 @@ void Game::UpdateProjectiles(float dt) {
             o.alive = false;
             if (o.heal) Sfx("heal", o.pos, 0.5f); else Sfx("orb", o.pos, 0.35f, 0.9f + 0.3f * rng.Float());
             if (o.heal) {
-                float h = pl.st.MaxHp() * 0.15f;
+                float h = pl.st.MaxHp() * o.healFraction;
                 pl.hp = std::min(pl.st.MaxHp(), pl.hp + h);
                 Text(pc, "+" + std::to_string((int)h) + " HP", { 90, 255, 120, 255 });
             } else GainXp(o.xp);
@@ -122,7 +136,7 @@ void Game::CastSpell(int sp) {
     if (sp == SP_FIRE) {
         Sfx("fire_cast", pc, rv, rp);
         const float spd = 420.0f + 20.0f * rank;              // higher ranks fly faster
-        Bolt b; b.pos = hand2; b.vel = { p.facing * spd, 0 }; b.rank = rank;
+        Bolt b; b.pos = hand2; b.vel = { p.facing * spd, 0 }; b.rank = rank; b.origin = hand2; b.range = BOW_RANGE;
         b.dmg = 16.8f * p.st.SpellMult() * (1.0f + FIRE_RANK_STEP * (rank - 1));   // balance: Firebolt ranks add less than other spells (its embers/burn/fire field scale too)
         if (tgt) {                                           // straight at the (predicted) target
             Vec tc = Center(tgt->box);
@@ -166,7 +180,7 @@ void Game::CastSpell(int sp) {
             for (const Enemy* ce : chain) {
                 Enemy& e = const_cast<Enemy&>(*ce);
                 f.pts.push_back(Center(e.box));
-                DamageEnemy(e, dmg, false, (float)p.facing * 0.4f);
+                DamageEnemy(e, dmg, false, (float)p.facing * 0.4f, false, true);
                 if (rank >= 5 && e.alive) { e.stunT = std::max(e.stunT, e.elite ? 0.35f : 0.7f); e.vel.x = 0; }
                 Burst(Center(e.box), d.col, 3 + rank / 2, 120 + 15 * rank);
                 dmg *= 0.75f + 0.03f * rank;
@@ -200,7 +214,7 @@ void Game::CastSpell(int sp) {
         auto Snare = [&](Enemy& e) {
             e.rootT = hold; e.vel = { 0, 0 };
             if (rank >= 5) { e.bleedT = hold; e.bleedDps = 5.0f * mult; }   // thorns
-            DamageEnemy(e, 7.0f * mult, false, 0, true);
+            DamageEnemy(e, 7.0f * mult, false, 0, true, true);
             caught.push_back(&e);
         };
         for (auto& e : enemies) {
@@ -243,7 +257,7 @@ void Game::ReleaseNova() {
     const float r = 80.0f + 16.0f * rank;                   // 96 .. 160 px
     for (auto& e : enemies) {
         if (!e.alive || Dist(Center(e.box), pc) > r + e.box.w / 2 || !LineClear(pc, Center(e.box))) continue;   // the frost wave stops at platforms and ground
-        DamageEnemy(e, 8.0f * mult, false, Center(e.box).x < pc.x ? -0.3f : 0.3f);
+        DamageEnemy(e, 8.0f * mult, false, Center(e.box).x < pc.x ? -0.3f : 0.3f, false, true);
         if (!e.alive) continue;
         float fr = (1.1f + 0.25f * rank) * (e.elite || e.form == 2 ? 0.6f : 1.0f);
         e.freezeT = fr; e.slowT = fr + 2.5f; e.vel = { 0, 0 };
@@ -309,16 +323,18 @@ void Game::UpdateSpells(float dt) {
     std::vector<Bolt> spawned;
     auto Explode = [&](Bolt& b, Enemy* direct) {
         b.alive = false;
-        const float radius = b.shard ? 28.0f : 36.0f + 12.0f * b.rank, burn = b.shard ? 1.0f : FIRE_BURN_BASE + FIRE_BURN_RANK * b.rank;
+        const float radius = (b.shard ? 28.0f : 36.0f + 12.0f * b.rank) * (0.5f + 0.5f * b.fade), burn = b.shard ? 1.0f : FIRE_BURN_BASE + FIRE_BURN_RANK * b.rank;
+        b.dmg *= b.fade; weakHit = b.fade < 0.6f;   // a far-flown bolt hits softer
         for (auto& e : enemies) {
             if (!e.alive || (b.shard && e.uid == b.skipUid)) continue;
             bool isDirect = &e == direct;
             if (!isDirect && (Dist(Center(e.box), b.pos) > radius + e.box.w / 2 || !LineClear(b.pos, Center(e.box), 10))) continue;
-            DamageEnemy(e, b.dmg * (isDirect ? 1.0f : FIRE_SPLASH), false, b.vel.x < 0 ? -0.6f : 0.6f);
+            DamageEnemy(e, b.dmg * (isDirect ? 1.0f : FIRE_SPLASH), false, b.vel.x < 0 ? -0.6f : 0.6f, false, true);
             if (!e.alive) continue;
             e.burnT = isDirect ? burn : burn * 0.5f; e.burnDps = b.dmg * FIRE_BURN_DPS; e.burnTick = 0.5f;
         }
-        SpellFx f; f.id = ++fxIds; f.kind = FX_EXPLODE; f.a = b.pos; f.life = 0.3f + 0.03f * b.rank; f.rank = b.shard ? 0 : b.rank; fx.push_back(f);
+        weakHit = false;
+        SpellFx f; f.id = ++fxIds; f.kind = FX_EXPLODE; f.a = b.pos; f.life = 0.3f + 0.03f * b.rank; f.rank = b.shard ? 0 : (b.fade < 0.5f ? 1 : b.rank); fx.push_back(f);
         if (b.shard) Sfx("explode", b.pos, 0.3f, 1.4f);
         else { Sfx(b.rank >= 4 ? "explode_big" : "explode", b.pos, 0.55f + 0.09f * b.rank, 1.15f - 0.06f * b.rank); }
         Burst(b.pos, SPELLS[SP_FIRE].col, b.shard ? 5 : 6 + 4 * b.rank, 140 + 25 * b.rank);
@@ -352,6 +368,11 @@ void Game::UpdateSpells(float dt) {
             q.col = rng.Chance(0.5f) ? Color{ 255, 120, 30, 255 } : Color{ 255, 210, 80, 255 }; parts.push_back(q);
         }
         if (b.life <= 0) { Explode(b, nullptr); continue; }
+        if (b.range > 0) {                                     // dims and weakens past half range, gone at full range
+            const float d = Dist(b.pos, b.origin);
+            b.fade = RangeFalloff(d, b.range);
+            if (d >= b.range) { b.alive = false; Burst(b.pos, { 255, 150, 60, 255 }, 4, 50); Sfx("fire_cast", b.pos, 0.15f, 1.8f); continue; }
+        }
         int tx = (int)(b.pos.x / TILE), ty = (int)(b.pos.y / TILE);
         if (lvl.At(tx, ty) != world::Empty) { b.pos.x -= b.vel.x * dt * 0.5f; b.pos.y -= b.vel.y * dt * 0.5f; Explode(b, nullptr); continue; }   // ground, branches and platforms stop it
         for (auto& e : enemies)
@@ -404,7 +425,7 @@ void Game::UpdateSpells(float dt) {
             f.done = true;
             for (auto& e : enemies) {
                 if (!e.alive || Dist(Center(e.box), f.a) > f.b.x + e.box.w / 2) continue;
-                DamageEnemy(e, f.b.y, false, Center(e.box).x < f.a.x ? -0.3f : 0.3f);
+                DamageEnemy(e, f.b.y, false, Center(e.box).x < f.a.x ? -0.3f : 0.3f, false, true);
                 if (!e.alive) continue;
                 e.freezeT = std::max(e.freezeT, 0.8f); e.slowT = std::max(e.slowT, 2.5f); e.vel = { 0, 0 };
             }
@@ -426,6 +447,7 @@ void Game::UpdateClimbs(float dt) {
         const world::Crumble& c = lvl.crumbles[i];
         auto Set = [&](uint8_t t) { for (int x = c.x0; x <= c.x1; ++x) lvl.tiles[(size_t)c.row * lvl.w + x] = t; };
         if (crumbleGone[i] > 0) {
+            if (c.lair && std::any_of(enemies.begin(), enemies.end(), [](const Enemy& e) { return e.alive && e.kind == 4; })) { crumbleGone[i] = std::max(1.0f, crumbleGone[i] - dt); continue; }   // the golem's ledge stays down while the golem lives
             crumbleGone[i] -= dt;
             if (crumbleGone[i] <= 0) {                           // grows back, but never inside the player
                 Box zone{ c.x0 * (float)TILE, c.row * (float)TILE, (c.x1 - c.x0 + 1) * (float)TILE, (float)TILE };
@@ -438,9 +460,10 @@ void Game::UpdateClimbs(float dt) {
             if (crumbleT[i] == 0) Burst({ (c.x0 + c.x1 + 1) * 0.5f * TILE, c.row * (float)TILE }, { 120, 92, 60, 255 }, 5, 50);
             crumbleT[i] += dt;
         } else crumbleT[i] = std::max(0.0f, crumbleT[i] - dt * 0.4f);
-        if (crumbleT[i] > 0.55f) {                              // snap!
+        if (crumbleT[i] > c.hold) {                             // snap!
             Set(world::Empty);
             crumbleT[i] = 0; crumbleGone[i] = 4.0f;
+            if (c.lair) Notice("The ledge crumbles under you!", { 220, 190, 140, 255 });
             Sfx("crumble", { (c.x0 + c.x1 + 1) * 0.5f * TILE, c.row * (float)TILE }, 1.0f);
             for (int x = c.x0; x <= c.x1; ++x) Event(EV_BREAK, { (x + 0.5f) * TILE, c.row * (float)TILE + 4 });
             Text({ (c.x0 + c.x1 + 1) * 0.5f * TILE, c.row * (float)TILE - 10 }, "crack!", { 220, 190, 140, 255 });

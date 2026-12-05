@@ -43,6 +43,14 @@ void Game::DrawHud() {
     DrawRectangle(8, 29, 124, 7, { 0, 0, 0, 160 });
     DrawRectangle(10, 30, (int)(120 * pl.mana / pl.st.MaxMana()), 5, { 70, 130, 255, 255 });
     DrawText(TextFormat("Lv %d", pl.level), 138, 9, 10, { 255, 230, 140, 255 });
+    if (Blessed()) {                                           // Soul's Blessing: a little wisp in a halo, +10% XP this depth
+        const int bx = 146 + MeasureText(TextFormat("Lv %d", pl.level), 10), by = 14;
+        const float pulse = 0.8f + 0.2f * std::sin(time * 3);
+        DrawCircleGradient(bx, by, 7 * pulse, { 170, 215, 255, 200 }, { 90, 140, 255, 0 });
+        DrawCircleLines(bx, by, 6, { 190, 225, 255, 120 });
+        DrawCircle(bx, by - 1, 2, WHITE);
+        DrawText("+10%", bx + 9, 9, 10, { 170, 215, 255, 255 });
+    }
     if (const Enemy* b = Boss()) {                                  // boss health bar, top centre
         const int bw = 240, bx = VW / 2 - bw / 2, byb = 40;
         const char* nm = b->form == 2 ? "ANCIENT CRYSTAL GOLEM" : b->form == 1 ? "GREATER CRYSTAL GOLEM" : "CRYSTAL GOLEM";
@@ -142,7 +150,7 @@ void Game::DrawHud() {
     if (msgT > 0) {
         // place the notice where it hides the least: score the top / middle / bottom bands against the hero and enemies
         // (flying ones weigh more: the hawk fight happens up high), keep the current band unless another is clearly better
-        const int fs = 16, w = MeasureText(msg.c_str(), fs);
+        const int fs = lvl.throneTerrace ? 10 : 16, w = MeasureText(msg.c_str(), fs);
         const float k = 1.33f;                                   // world px -> HUD px at the gameplay plane (camera fov / distance)
         auto ToHud = [&](float wx, float wy) { return Vector2{ VW / 2.0f + (wx - cam.x) * k, VH / 2.0f + (wy - cam.y + 29) * k }; };
         auto Cost = [&](float y) {
@@ -160,7 +168,8 @@ void Game::DrawHud() {
             return cst;
         };
         const float bands[3] = { 86.0f, 132.0f, (float)VH - 66 };
-        if (heavyNotice) {
+        if (lvl.throneTerrace) { msgY=76; msgTargetY=76; }
+        else if (heavyNotice) {
             msgY = 68.0f;  // just below the quick slots
             msgTargetY = -1;
         } else {
@@ -411,6 +420,28 @@ void Game::DrawCharPanel() {
     Hint("TAB", "gear / skills");
 }
 
+void Game::DrawQuitAsk() {                                       // title screen ESC: confirm before closing the game
+    const Color gold = { 214, 176, 104, 255 };
+    DrawRectangle(0, 0, VW, VH, { 0, 0, 0, 140 });
+    const Rectangle P = { VW / 2.0f - 120, 140, 240, 100 };
+    DrawRectangleRec(P, { 18, 16, 24, 246 });
+    DrawRectangleLinesEx(P, 1.5f, gold);
+    const char* t = "Quit Hollowroot?";
+    DrawText(t, VW / 2 - MeasureText(t, 20) / 2, 156, 20, { 255, 228, 160, 255 });
+    const Vector2 m = VMouse();
+    const char* lab[2] = { "QUIT", "STAY" }, *key[2] = { "Y", "N" };
+    for (int i = 0; i < 2; ++i) {
+        const Rectangle r = QuitBtn(i);
+        const bool sel = quitSel == i || CheckCollisionPointRec(m, r);
+        DrawRectangleRounded(r, 0.3f, 6, sel ? Color{ 92, 70, 36, 255 } : Color{ 36, 34, 42, 255 });
+        DrawRectangleRoundedLinesEx(r, 0.3f, 6, sel ? 2 : 1, i == 0 ? Color{ 235, 130, 110, 255 } : gold);
+        KeyCap(r.x + 4, r.y + 3.5f, key[i], true);
+        DrawText(lab[i], (int)(r.x + 24), (int)r.y + 6, 10, WHITE);
+    }
+    const char* h = "ARROWS choose   ENTER confirm";
+    DrawText(h, VW / 2 - MeasureText(h, 10) / 2, 220, 10, { 150, 146, 150, 255 });
+}
+
 void Game::DrawCredits() {                                      // title screen: K shows the full credits (mirrors CREDITS.md)
     DrawRectangle(VW / 2 - 290, 132, 580, VH - 138, { 0, 0, 0, 150 });
     const char* t[] = {
@@ -466,6 +497,7 @@ void Game::DrawOverlay() {
         if (ctlOpen) DrawControls();
         else if (titleOpts) DrawVolumeMenu(170);
         else if (titleCredits) DrawCredits();
+        else if (quitAsk) DrawQuitAsk();
         else {
             for (int i = 0; i < 5; ++i)
                 DrawText(lines[i].c_str(), VW / 2 - MeasureText(lines[i].c_str(), 10) / 2, 170 + i * 18, 10, i == 4 ? Color{ 255, 220, 80, 255 } : WHITE);
@@ -490,6 +522,13 @@ void Game::DrawOverlay() {
         DrawText("ESC resume    C controls    Q quit to title", VW / 2 - MeasureText("ESC resume    C controls    Q quit to title", 10) / 2, 180, 10, LIGHTGRAY);
         DrawVolumeMenu(204);
         if (ctlOpen) DrawControls();
+        break;
+    case State::Victory:
+        DrawRectangle(0,0,VW,VH,{8,13,23,205});
+        DrawText("THE HOLLOW KING HAS FALLEN",VW/2-MeasureText("THE HOLLOW KING HAS FALLEN",22)/2,120,22,{233,211,168,255});
+        DrawText("The storm breaks. The roots can breathe again.",VW/2-MeasureText("The storm breaks. The roots can breathe again.",10)/2,164,10,{193,208,224,255});
+        DrawText("VICTORY",VW/2-MeasureText("VICTORY",30)/2,196,30,{255,166,77,255});
+        DrawText("Enter / Interact - return to title",VW/2-MeasureText("Enter / Interact - return to title",10)/2,257,10,{193,208,224,255});
         break;
     case State::Dead:
         DrawRectangle(0, 0, VW, VH, { 40, 0, 0, 170 });

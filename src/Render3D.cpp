@@ -1,351 +1,21 @@
-// Hollowroot - renderer lifecycle, shaders, frame setup, sky, world pass, HUD-in-world, Draw()
+// Hollowroot - shaders, frame setup, sky, world pass, HUD-in-world, Draw() (lifecycle: R3DLifecycle.cpp)
 #include "R3DInternal.h"
+#include "ThroneMagic.h"
+#include <cstdlib>
 
-#include "R3DShaders.h"
 
 // ================================================================== lifecycle
-
-void Renderer::Init() {
-    lit = LoadShaderFromMemory(LIT_VS, LIT_FS);
-    depthSh = LoadShaderFromMemory(DEPTH_VS, DEPTH_FS);
-    // Fixed loop counts let the driver precompute the spiral sample offsets.
-    postFull = LoadShaderFromMemory(nullptr, (std::string("#version 330\n#define postSamples 48\n") + POST_FS).c_str());
-    postLow = LoadShaderFromMemory(nullptr, (std::string("#version 330\n#define postSamples 24\n") + POST_FS).c_str());
-    fxaa = LoadShaderFromMemory(nullptr, FXAA_FS);
-    locSunDir = GetShaderLocation(lit, "sunDir");
-    locSunCol = GetShaderLocation(lit, "sunColor");
-    locSkyAmb = GetShaderLocation(lit, "skyAmb");
-    locGndAmb = GetShaderLocation(lit, "groundAmb");
-    locView = GetShaderLocation(lit, "viewPos");
-    locFog = GetShaderLocation(lit, "fogColor");
-    locFogNear = GetShaderLocation(lit, "fogNear");
-    locFogFar = GetShaderLocation(lit, "fogFar");
-    locLightVP = GetShaderLocation(lit, "lightVP");
-    locShadowMap = GetShaderLocation(lit, "shadowMap");
-    locShadowTexel = GetShaderLocation(lit, "shadowTexel");
-    locNumLights = GetShaderLocation(lit, "numLights");
-    locLightPos = GetShaderLocation(lit, "lightPos");
-    locLightCol = GetShaderLocation(lit, "lightCol");
-    locEmissive = GetShaderLocation(lit, "emissive");
-    locTime = GetShaderLocation(lit, "uTime");
-    locDepthTime = GetShaderLocation(depthSh, "uTime");
-
-    cube = LoadModelFromMesh(GenMeshCube(1, 1, 1));
-    sphere = LoadModelFromMesh(GenMeshSphere(0.5f, 10, 14));
-
-    {   // Eroded fieldstone, deliberately without planar box faces or machined bevels.
-        MB mb;
-        mb.Blob({ 0, 0, 0 }, { 0.5f, 0.5f, 0.5f }, WHITE, 0, 731, 7, 11);
-        // Weather rounds protruding corners while retaining broad broken facets.
-        for (size_t i = 0; i < mb.p.size(); i += 3) {
-            Vector3 q = { mb.p[i], mb.p[i + 1], mb.p[i + 2] };
-            const float radius = Vector3Length(q);
-            q = Vector3Scale(q, (0.5f + (radius - 0.5f) * 0.55f) / radius);
-            mb.p[i] = q.x; mb.p[i + 1] = q.y; mb.p[i + 2] = q.z;
-        }
-        for (size_t i = 0; i < mb.p.size(); i += 9) {
-            const Vector3 a = { mb.p[i], mb.p[i + 1], mb.p[i + 2] };
-            const Vector3 b = { mb.p[i + 3], mb.p[i + 4], mb.p[i + 5] };
-            const Vector3 c = { mb.p[i + 6], mb.p[i + 7], mb.p[i + 8] };
-            const Vector3 n = Vector3Normalize(Vector3CrossProduct(Vector3Subtract(b, a), Vector3Subtract(c, a)));
-            for (int k = 0; k < 3; ++k) { mb.n[i + k * 3] = n.x; mb.n[i + k * 3 + 1] = n.y; mb.n[i + k * 3 + 2] = n.z; }
-        }
-        for (size_t i = 0; i < mb.c.size(); i += 4) {
-            const size_t v = i / 4 * 3;
-            const float x = mb.p[v], y = mb.p[v + 1], z = mb.p[v + 2];
-            const float wear = 0.78f + 0.22f * H((int)(x * 103), (int)(y * 103), (int)(z * 103));
-            const bool lichen = y > 0.05f && H((int)(x * 23), (int)(y * 23), (int)(z * 23)) > 0.66f;
-            mb.c[i] = U8(mb.c[i] * wear * (lichen ? 0.66f : 1.0f));
-            mb.c[i + 1] = U8(mb.c[i + 1] * wear * (lichen ? 0.78f : 1.0f));
-            mb.c[i + 2] = U8(mb.c[i + 2] * wear * (lichen ? 0.53f : 0.92f));
-        }
-        guardianStone = LoadModelFromMesh(mb.Build());
-        // Bake fractures against the actual uneven surface once. They follow the stone rather than floating over it.
-        const Vector2 paths[][5] = {
-            { { -0.25f, 0.28f }, { -0.12f, 0.17f }, { -0.15f, 0.03f }, { 0.02f, -0.10f }, { 0.12f, -0.31f } },
-            { { -0.15f, 0.03f }, { 0.01f, 0.06f }, { 0.09f, 0.17f }, { 0.19f, 0.21f }, { 0.26f, 0.29f } }
-        };
-        for (int side = 0; side < 2; ++side) {
-            guardianVeins[side].clear();
-            const float sign = side ? 1.0f : -1.0f;
-            for (const auto& path : paths) for (int k = 0; k < 4; ++k) {
-                const RayCollision a = GetRayCollisionMesh({ { path[k].x, path[k].y, sign * 2 }, { 0, 0, -sign } }, guardianStone.meshes[0], MatrixIdentity());
-                const RayCollision b = GetRayCollisionMesh({ { path[k + 1].x, path[k + 1].y, sign * 2 }, { 0, 0, -sign } }, guardianStone.meshes[0], MatrixIdentity());
-                if (a.hit && b.hit) {
-                    guardianVeins[side].push_back(Vector3Add(a.point, { 0, 0, sign * 0.006f }));
-                    guardianVeins[side].push_back(Vector3Add(b.point, { 0, 0, sign * 0.006f }));
-                }
-            }
-        }
-    }
-
-    {   // portal ring: torus-like band in the XY plane
-        MB mb;
-        const int seg = 28;
-        for (int i = 0; i < seg; ++i) {
-            float a0 = 6.2832f * i / seg, a1 = 6.2832f * (i + 1) / seg;
-            Vector3 o0 = { std::cos(a0), std::sin(a0), 0 }, o1 = { std::cos(a1), std::sin(a1), 0 };
-            const float r0 = 0.88f, r1 = 1.0f, d = 0.06f;
-            Vector3 a = Vector3Scale(o0, r0), b = Vector3Scale(o1, r0), c = Vector3Scale(o1, r1), e = Vector3Scale(o0, r1);
-            auto Z = [](Vector3 v, float z) { return Vector3{ v.x, v.y, z }; };
-            mb.Quad(Z(a, d), Z(e, d), Z(c, d), Z(b, d), WHITE);
-            mb.Quad(Z(b, -d), Z(c, -d), Z(e, -d), Z(a, -d), WHITE);
-            mb.Quad(Z(e, d), Z(e, -d), Z(c, -d), Z(c, d), WHITE);
-        }
-        ring = LoadModelFromMesh(mb.Build());
-    }
-
-    shadow.id = rlLoadFramebuffer();
-    shadow.texture.width = shadow.texture.height = SHADOW_RES;
-    rlEnableFramebuffer(shadow.id);
-    shadow.depth.id = rlLoadTextureDepth(SHADOW_RES, SHADOW_RES, false);
-    shadow.depth.width = shadow.depth.height = SHADOW_RES;
-    shadow.depth.format = 19;
-    shadow.depth.mipmaps = 1;
-    rlFramebufferAttach(shadow.id, shadow.depth.id, RL_ATTACHMENT_DEPTH, RL_ATTACHMENT_TEXTURE2D, 0);
-    rlFramebufferComplete(shadow.id);
-    rlDisableFramebuffer();
-
-    for (int i = 0; i < 70; ++i) motes.push_back({ { 0, 0, 0 }, H(i, 99) * 6.28f });
-    InitSprites();
-    BuildPlayerModel();
-    {
-        Image gi = GenImageGradientRadial(64, 64, 0.0f, WHITE, BLANK);
-        glowTex = LoadTextureFromImage(gi);
-        UnloadImage(gi);
-        SetTextureFilter(glowTex, TEXTURE_FILTER_BILINEAR);
-        // fire puff: soft round falloff broken up by noise (flames, smoke)
-        Image noise = GenImagePerlinNoise(64, 64, 17, 31, 5.0f);
-        Color* np = LoadImageColors(noise);
-        Image fi = GenImageColor(64, 64, BLANK);
-        for (int y = 0; y < 64; ++y)
-            for (int x = 0; x < 64; ++x) {
-                float dx = (x - 31.5f) / 31.5f, dy = (y - 31.5f) / 31.5f, d = std::sqrt(dx * dx + dy * dy);
-                float a = std::clamp((1.0f - d) * 1.5f, 0.0f, 1.0f);
-                a = a * a * (0.45f + 0.75f * np[y * 64 + x].r / 255.0f);
-                ImageDrawPixel(&fi, x, y, { 255, 255, 255, (unsigned char)std::clamp(a * 255.0f, 0.0f, 255.0f) });
-            }
-        UnloadImageColors(np); UnloadImage(noise);
-        fireTex = LoadTextureFromImage(fi);
-        UnloadImage(fi);
-        SetTextureFilter(fireTex, TEXTURE_FILTER_BILINEAR);
-    }
-    {   // lava: tileable noise -> black crust / glowing orange / yellow-hot veins (scrolled every frame)
-        const int N = 128;
-        auto Hs = [](int x, int y, int s) { uint32_t h = (uint32_t)x * 374761393u + (uint32_t)y * 668265263u + (uint32_t)s * 2246822519u; h = (h ^ (h >> 13)) * 1274126177u; return ((h ^ (h >> 16)) & 0xffff) / 65535.0f; };
-        auto VN = [&](float x, float y, int per, int s) {   // periodic value noise
-            int xi = (int)std::floor(x), yi = (int)std::floor(y); float fx = x - xi, fy = y - yi;
-            fx = fx * fx * (3 - 2 * fx); fy = fy * fy * (3 - 2 * fy);
-            auto G = [&](int a, int b) { return Hs(((a % per) + per) % per, ((b % per) + per) % per, s); };
-            return (G(xi, yi) * (1 - fx) + G(xi + 1, yi) * fx) * (1 - fy) + (G(xi, yi + 1) * (1 - fx) + G(xi + 1, yi + 1) * fx) * fy;
-        };
-        Image lavaImg = GenImageColor(N, N, BLACK);
-        for (int y = 0; y < N; ++y)
-            for (int x = 0; x < N; ++x) {
-                float u = x / (float)N, v = y / (float)N, n = 0, a = 0.5f;
-                for (int o = 0; o < 4; ++o) { int per = 4 << o; n += a * VN(u * per, v * per, per, 11 + o); a *= 0.5f; }
-                n /= 0.9375f;
-                float vein = 1.0f - std::fabs(VN(u * 6, v * 6, 6, 41) - 0.5f) * 2.0f;          // ridged: bright cracks
-                float hot = std::clamp((n - 0.42f) * 3.0f, 0.0f, 1.0f) * 0.75f + std::pow(vein, 6.0f) * 0.6f;
-                hot = std::clamp(hot, 0.0f, 1.0f);
-                Color c = hot < 0.25f ? Color{ (unsigned char)(30 + 160 * hot), (unsigned char)(10 + 20 * hot), 8, 255 }
-                        : hot < 0.7f ? Color{ (unsigned char)(70 + 185 * (hot - 0.25f) / 0.45f), (unsigned char)(15 + 95 * (hot - 0.25f) / 0.45f), 10, 255 }
-                        : Color{ 255, (unsigned char)(110 + 120 * (hot - 0.7f) / 0.3f), (unsigned char)(10 + 110 * (hot - 0.7f) / 0.3f), 255 };
-                ImageDrawPixel(&lavaImg, x, y, c);
-            }
-        lavaTex = LoadTextureFromImage(lavaImg);
-        UnloadImage(lavaImg);
-        GenTextureMipmaps(&lavaTex);
-        SetTextureFilter(lavaTex, TEXTURE_FILTER_TRILINEAR);
-        SetTextureWrap(lavaTex, TEXTURE_WRAP_REPEAT);
-        // single leaf (white, tinted per leaf): pointed oval, midrib, side veins, darker rim, stem
-        Image li = GenImageColor(64, 64, BLANK);
-        for (int y = 0; y < 64; ++y)
-            for (int x = 0; x < 64; ++x) {
-                float u = (x - 32) / 29.0f, v = (y - 32) / 29.0f;
-                float wdt = 0.48f * std::pow(std::max(0.0f, 1 - u * u), 0.75f) * (1 + 0.08f * std::sin(u * 14));
-                if (u < -0.82f && u > -1.05f && std::fabs(v) < 0.045f) { ImageDrawPixel(&li, x, y, { 150, 130, 100, 255 }); continue; }
-                if (std::fabs(v) >= wdt || u < -0.9f) continue;
-                float sh = 0.82f + 0.18f * (1 - std::fabs(v) / wdt);
-                if (std::fabs(v) < 0.03f) sh *= 0.72f;
-                else if (std::fabs(std::fmod(u * 3.5f + std::fabs(v) * 2.6f + 10, 1.0f) - 0.5f) < 0.05f) sh *= 0.84f;
-                if (std::fabs(v) > wdt - 0.05f) sh *= 0.8f;
-                unsigned char cv = (unsigned char)(255 * sh);
-                ImageDrawPixel(&li, x, y, { cv, cv, cv, 255 });
-            }
-        {                                                     // ice crystal: 6-sided prism with a pointed tip
-            MB cm;
-            const int n = 6;
-            for (int i = 0; i < n; ++i) {
-                float a0 = 6.2832f * i / n, a1 = 6.2832f * (i + 1) / n;
-                Vector3 b0 = { std::cos(a0), 0, std::sin(a0) }, b1 = { std::cos(a1), 0, std::sin(a1) };
-                Vector3 m0 = { b0.x * 0.82f, 0.72f, b0.z * 0.82f }, m1 = { b1.x * 0.82f, 0.72f, b1.z * 0.82f };
-                // Keep the existing faces; let the crown catch more light than the base.
-                const Color face = Shade(WHITE, 0.64f + 0.25f * H(i, 73));
-                QuadC(cm, b0, b1, m1, m0, Shade(face, 0.80f), Shade(face, 0.86f), face, face);
-                TriC(cm, m0, m1, { 0, 1, 0 }, face, Mix(face, WHITE, 0.28f), WHITE);
-            }
-            crystalM = LoadModelFromMesh(cm.Build());
-        }
-        {                                                     // rune circle: rings, a hexagram and glyph strokes
-            Image ri = GenImageColor(256, 256, BLANK);
-            Color wc = { 255, 255, 255, 255 };
-            for (int t = 0; t < 4; ++t) { ImageDrawCircleLines(&ri, 128, 128, 123 - t, wc); ImageDrawCircleLines(&ri, 128, 128, 113 - t, wc); ImageDrawCircleLines(&ri, 128, 128, 73 - t, wc); }
-            for (int k = 0; k < 6; ++k) {
-                float a0 = 6.2832f * k / 6, a1 = 6.2832f * (k + 2) / 6;
-                for (int t = -2; t <= 2; ++t)
-                    ImageDrawLine(&ri, 128 + (int)(std::cos(a0) * 111) + t, 128 + (int)(std::sin(a0) * 111), 128 + (int)(std::cos(a1) * 111) + t, 128 + (int)(std::sin(a1) * 111), wc);
-            }
-            for (int k = 0; k < 28; ++k) {                    // glyphs in the outer band
-                float a = 6.2832f * k / 28;
-                for (int q = 0; q < 3; ++q) {
-                    float r0 = 98 + 10 * H(k, q, 1), r1 = 98 + 10 * H(k, q, 2), da = 0.06f * (H(k, q, 3) - 0.5f);
-                    for (int t = 0; t < 2; ++t)
-                        ImageDrawLine(&ri, 128 + (int)(std::cos(a) * r0) + t, 128 + (int)(std::sin(a) * r0), 128 + (int)(std::cos(a + da) * r1) + t, 128 + (int)(std::sin(a + da) * r1), wc);
-                }
-            }
-            runeTex = LoadTextureFromImage(ri);
-            UnloadImage(ri);
-            GenTextureMipmaps(&runeTex);
-            SetTextureFilter(runeTex, TEXTURE_FILTER_TRILINEAR);
-        }
-        leafOneTex = LoadTextureFromImage(li);
-        UnloadImage(li);
-        GenTextureMipmaps(&leafOneTex);
-        SetTextureFilter(leafOneTex, TEXTURE_FILTER_TRILINEAR);
-    }
-    BuildWolfModel();
-    BuildSpiderModels();
-    BuildLizardModels();
-    BuildRuinsEnemyModels();
-    BuildGolemModels();
-    locEnemyFill = GetShaderLocation(lit, "enemyFill");
-    BuildCaveLedgeTextures();
-    BuildRoadTextures();
-    BuildBridgeTextures();
-    for(int i=0;i<2;++i) {
-        Shader shader=i?depthSh:lit;auto& u=bridgeUniforms[i];
-        u.enabled=GetShaderLocation(shader,"uBridgeOn");u.span=GetShaderLocation(shader,"uBridgeSpan");
-        u.loads=GetShaderLocation(shader,"uBridgeLoads[0]");u.clock=GetShaderLocation(shader,"uBridgeClock");u.sway=GetShaderLocation(shader,"uBridgeSway");
-    }
-    locRoadWater=GetShaderLocation(lit,"surfaceWater");
-    locSurfaceGloss = GetShaderLocation(lit, "surfaceGloss");
-    LoadHero();
-    LoadCreatures();
-    BuildHawkModels();
-    BuildRuinsAnatomy();
-    if(!ruinsWolfMeshes.empty()) {
-        Mesh* original=wolfRig.m.meshes;wolfRig.m.meshes=ruinsWolfMeshes.data();
-        BuildRuinsWolfCoat();wolfRig.m.meshes=original;
-    } else BuildRuinsWolfCoat();
-    {
-        Image ci=GenCypressSprays();
-        cypressTex=LoadTextureFromImage(ci);UnloadImage(ci);
-        GenTextureMipmaps(&cypressTex);SetTextureFilter(cypressTex,TEXTURE_FILTER_ANISOTROPIC_4X);SetTextureWrap(cypressTex,TEXTURE_WRAP_CLAMP);
-        Image la = GenLeafAtlas();
-        leafTex = LoadTextureFromImage(la);
-        UnloadImage(la);
-        GenTextureMipmaps(&leafTex);
-        SetTextureFilter(leafTex, TEXTURE_FILTER_TRILINEAR);
-        SetTextureWrap(leafTex, TEXTURE_WRAP_CLAMP);
-        Image ba = GenBarkAtlas();
-        barkTex = LoadTextureFromImage(ba);
-        UnloadImage(ba);
-        GenTextureMipmaps(&barkTex);
-        SetTextureFilter(barkTex, TEXTURE_FILTER_TRILINEAR);
-        SetTextureWrap(barkTex, TEXTURE_WRAP_REPEAT);
-        Image ga = GenGroundAtlas();
-        groundTex = LoadTextureFromImage(ga);
-        UnloadImage(ga);
-        GenTextureMipmaps(&groundTex);
-        SetTextureFilter(groundTex, TEXTURE_FILTER_TRILINEAR);
-        SetTextureWrap(groundTex, TEXTURE_WRAP_CLAMP);
-        groundSh = LoadShaderFromMemory(GROUND_VS, GROUND_FS);
-        foliageSh = LoadShaderFromMemory(FOLIAGE_VS, FOLIAGE_FS);
-        foliageDepth = LoadShaderFromMemory(FOLIAGE_DEPTH_VS, FOLIAGE_DEPTH_FS);
-    }
-}
-
-void Renderer::FreeLevel() {
-    guardianTurns.clear();
-    hawkFlight.clear();
-    for(auto& bridge:bridgeModels){bridge.model.materials[0].maps[MATERIAL_MAP_DIFFUSE].texture={};bridge.model.materials[0].maps[MATERIAL_MAP_NORMAL].texture={};UnloadModel(bridge.model);}
-    bridgeModels.clear();enemyBridgeOffsets.clear();bridgeActorOffset=playerBridgeOffset=Vector3{};
-    for (auto& m : chunks) UnloadModel(m);
-    for (auto& m : caveLedgeChunks) if (m.meshCount) UnloadModel(m);
-    caveLedgeChunks.clear();
-    for(auto* list:{&roadChunks,&roadWetChunks}) {
-        for(auto& m:*list) if(m.meshCount) {
-            // Road materials share persistent textures across chunks and level transitions.
-            m.materials[0].maps[MATERIAL_MAP_DIFFUSE].texture={};
-            m.materials[0].maps[MATERIAL_MAP_NORMAL].texture={};
-            UnloadModel(m);
-        }
-        list->clear();
-    }
-    for (auto& m : waterChunks) UnloadModel(m);
-    for (auto& m : fgChunks) if (m.meshCount) UnloadModel(m);
-    for (auto& m : barkChunks) if (m.meshCount) { m.materials[0].maps[MATERIAL_MAP_DIFFUSE].texture = Texture2D{}; UnloadModel(m); }
-    for (auto& m : leafChunks) if (m.meshCount) { m.materials[0].maps[MATERIAL_MAP_DIFFUSE].texture = Texture2D{}; UnloadModel(m); }
-    for (auto& m : groundChunks) { m.materials[0].maps[MATERIAL_MAP_DIFFUSE].texture = Texture2D{}; UnloadModel(m); }
-    for(auto& m:cypressChunks)if(m.meshCount){m.materials[0].maps[MATERIAL_MAP_DIFFUSE].texture={};UnloadModel(m);}
-    cypressChunks.clear();cypressTrees.clear();
-    chunks.clear(); waterChunks.clear(); fgChunks.clear(); barkChunks.clear(); leafChunks.clear(); groundChunks.clear();
-    mushrooms.clear(); pits.clear(); platformGlows.clear(); caveCrystals.clear(); caveCeil.clear(); lavaSpans.clear(); caveShafts.clear(); caveMoss.clear(); riverY.clear(); torches.clear(); doorGlows.clear();
-    for (auto& m : crumbleModels) if (m.meshCount) { m.materials[0].maps[MATERIAL_MAP_DIFFUSE].texture = Texture2D{}; UnloadModel(m); }
-    crumbleModels.clear(); crumbleCenter.clear();
-    chunkX0.clear();
-    if (built) UnloadModel(far);
-    if (setPiece.meshCount) UnloadModel(setPiece);
-    setPiece = Model{};
-    built = false;
-}
-
-void Renderer::Unload() {
-    FreeLevel();
-    UnloadSprites();
-    for (auto& m : pm) UnloadModel(m);
-    UnloadTexture(glowTex); UnloadTexture(fireTex); UnloadTexture(leafOneTex); UnloadTexture(runeTex); UnloadModel(crystalM);
-    for (auto& m : wm) UnloadModel(m);
-    UnloadModel(capeModel);
-    for (auto& m : heroM) UnloadModel(m);
-    UnloadRuinsAnatomy();
-    UnloadHawkModels();
-    for (Rig* r : { &wolfRig, &hawkRig }) if (r->ok) { UnloadModel(r->m); r->ok = false; }
-    for (auto& m : goblinH.m) UnloadModel(m);
-    UnloadTexture(bridgeTexture);UnloadTexture(bridgeNormal);
-    UnloadTexture(cypressTex);
-    UnloadTexture(leafTex); UnloadTexture(barkTex); UnloadTexture(groundTex); UnloadShader(groundSh);
-    UnloadShader(foliageSh); UnloadShader(foliageDepth);
-    for (auto& m : spiderAbdomen) UnloadModel(m);
-    for (auto& m : spiderCarapace) UnloadModel(m);
-    UnloadModel(spiderOrb); UnloadModel(spiderLeg); UnloadModel(spiderFuzz); UnloadModel(spiderLegFuzz);
-    for (int f = 0; f < 3; ++f) for (int b = 0; b < 2; ++b) { UnloadTexture(spiderSkin[f][b]); UnloadTexture(spiderDetail[f][b]); }
-    UnloadTexture(spiderLegSkin);
-    UnloadTexture(caveLedgeTexture); UnloadTexture(caveLedgeDetail);
-    for(auto& pair:roadTextures)for(auto& t:pair)UnloadTexture(t);
-    for (auto& m : lizardHide) UnloadModel(m);
-    for (auto& m : lizardBelly) UnloadModel(m);
-    for (auto& m : lizardHead) UnloadModel(m);
-    for (auto& m : lizardJaw) UnloadModel(m);
-    UnloadModel(lizardTail); UnloadModel(lizardTooth);
-    for (int f = 0; f < 3; ++f) for (int b = 0; b < 2; ++b) { UnloadTexture(lizardSkin[f][b]); UnloadTexture(lizardDetail[f][b]); }
-    if(ruinsWolfCoat.meshCount) UnloadModel(ruinsWolfCoat);
-    UnloadRuinsEnemyModels();
-    UnloadGolemModels();
-    UnloadModel(cube); UnloadModel(sphere); UnloadModel(ring); UnloadModel(guardianStone);
-    UnloadShader(lit); UnloadShader(depthSh); UnloadShader(postFull); UnloadShader(postLow); UnloadShader(fxaa);
-    if (fxW) { UnloadRenderTexture(fxRT); fxW = fxH = 0; }
-    if (sceneW) UnloadScene();
-    rlUnloadFramebuffer(shadow.id);
-    rlUnloadTexture(shadow.depth.id);
-}
 
 Vector3 Renderer::W(float px, float py, float z) const {
     return Vector3Add({ px / world::TILE, levelRows - py / world::TILE, z },bridgeActorOffset);
 }
 
 void Renderer::ApplyShader(Shader s) {
+    for(auto& m:kingModels) if(m.meshCount) m.materials[0].shader=s;
+    if(throneSeal.meshCount)throneSeal.materials[0].shader=s;
+    if(throneMasonry.meshCount)throneMasonry.materials[0].shader=s;
+    for(Model* m:{&throneRuneStone,&throneChevronGlow})if(m->meshCount)m->materials[0].shader=s;
+    for(Model* m:{&kingSwordBlade,&kingSwordRunes})if(m->meshCount)m->materials[0].shader=s;
     for (auto& m : ruinsEnemyMesh) if(m.meshCount) m.materials[0].shader = s;
     if(ruinsWolfCoat.meshCount) ruinsWolfCoat.materials[0].shader = s;
     for(auto& m:trollLimbs)if(m.meshCount)m.materials[0].shader=s;
@@ -367,13 +37,14 @@ void Renderer::ApplyShader(Shader s) {
     golemQuartz.materials[0].shader=s;
     ring.materials[0].shader = s;
     if (crystalM.meshCount) crystalM.materials[0].shader = s;
+    for(auto& m:wizardModels)m.materials[0].shader=s;
     for (auto& m : pm) if (m.meshCount) m.materials[0].shader = s;
     for (auto& m : wm) if (m.meshCount) m.materials[0].shader = s;
     if (capeModel.meshCount) capeModel.materials[0].shader = s;
     for (auto& m : heroM) for (int i = 0; i < m.materialCount; ++i) m.materials[i].shader = s;
     for (Rig* r : { &wolfRig, &hawkRig }) if (r->ok) for (int i = 0; i < r->m.materialCount; ++i) r->m.materials[i].shader = s;
     for (auto& m : goblinH.m) for (int i = 0; i < m.materialCount; ++i) m.materials[i].shader = s;
-    if (built) far.materials[0].shader = s;
+    if (built && far.meshCount) far.materials[0].shader = s;
     for (auto& m : chunks) m.materials[0].shader = s;
     for (auto& m : caveLedgeChunks) if (m.meshCount) m.materials[0].shader = s;
     for(auto* list:{&roadChunks,&roadWetChunks})for(auto& m:*list)if(m.meshCount)m.materials[0].shader=s;
@@ -381,6 +52,7 @@ void Renderer::ApplyShader(Shader s) {
     for (auto& m : fgChunks) if (m.meshCount) m.materials[0].shader = s;
     for (auto& m : barkChunks) if (m.meshCount) m.materials[0].shader = s;
     for (auto& m : crumbleModels) if (m.meshCount) m.materials[0].shader = s;
+    for (auto& rp : remPieces) rp.m.materials[0].shader = s;
     for (auto& m : groundChunks) m.materials[0].shader = (s.id == depthSh.id) ? depthSh : groundSh;
     for (auto& m : leafChunks) if (m.meshCount) m.materials[0].shader = (s.id == depthSh.id) ? foliageDepth : foliageSh;
     for(auto& m:cypressChunks)if(m.meshCount)m.materials[0].shader=(s.id==depthSh.id)?foliageDepth:foliageSh;
@@ -443,6 +115,7 @@ void Renderer::DrawWolf(const Game& g, const Enemy& e) {
 // ================================================================== frame
 
 void Renderer::SetupFrame(const Game& g) {
+    throneWardBlend+=((g.lvl.throneTerrace && g.throne.ward?1.f:0.f)-throneWardBlend)*std::min(1.f,std::max(0.f,frameDt)*2.f);
     const int d = g.depth;
     // palette: depth 1 day, 2 golden, 3 dusk, 4+ night (Rootways)
     struct Key { Color top, hor, glow; Vector3 sun, sky, gnd, dir; };
@@ -472,6 +145,10 @@ void Renderer::SetupFrame(const Game& g) {
     night = t >= 3 ? 1.0f : std::max(0.0f, t - 2.0f);
     if (region == 2 && !under) night = step == 0 ? 0.0f : 0.55f;
     Vector3 sunCol = Lerp3(A.sun, B.sun, f), sky = Lerp3(A.sky, B.sky, f), gnd = Lerp3(A.gnd, B.gnd, f);
+    if(g.lvl.throneTerrace) {
+        skyTop={12,23,42,255};skyHor={65,89,121,255};
+        sunCol={.55f,.70f,.95f};sky={.21f,.28f,.40f};gnd={.085f,.105f,.15f};
+    }
     if (region == 2 && !under && g.flashT > 0) {                       // lightning: the whole summit lights up for a moment
         const float k = std::pow(g.flashT / 0.45f, 1.5f) * (0.6f + 0.4f * std::sin(g.flashT * 70));
         sunCol = Vector3Add(sunCol, Vector3Scale({ 0.9f, 0.95f, 1.1f }, 2.2f * k));
@@ -490,6 +167,10 @@ void Renderer::SetupFrame(const Game& g) {
     cam.up = { 0, 1, 0 };
     cam.fovy = 40;
     cam.projection = CAMERA_PERSPECTIVE;
+    if(g.lvl.throneTerrace) {
+        cam.position=Vector3Add(target,{1.1f,2.4f,14.5f});
+        cam.fovy=42;
+    }
     if (creatureCloseup) for (const auto& e : g.enemies) if (e.alive) {
         target = W(e.box.x + e.box.w * 0.5f, e.box.y + e.box.h, 0);
         target.y += (e.kind >= 4 ? 1.45f : e.kind == 1 || e.kind == 3 ? 0.95f : 0.30f) * e.scale;
@@ -498,6 +179,24 @@ void Renderer::SetupFrame(const Game& g) {
         cam.position = Vector3Add(target, { -0.90f * e.facing, e.kind == 3 ? 0.40f : 0.85f, (e.kind >= 4 ? 6.6f : e.kind == 1 || e.kind == 3 ? 3.6f : 2.8f) * e.scale });
         if(e.flying)cam.position=Vector3Add(target,{-1.1f*e.facing,1.25f,3.4f});
         cam.fovy = 36;
+        if(e.kind==HollowKing) {
+            cam.target=Vector3Add(W(e.box.x+e.box.w*.5f,e.box.y+e.box.h),{0,1.8f,0});
+            cam.position=Vector3Add(cam.target,{-1.1f*e.facing,.55f,8.2f});cam.fovy=38;
+            if(std::getenv("HOLLOWROOT_KING_FEET_PREVIEW")) {
+                cam.target=Vector3Add(W(e.box.x+e.box.w*.5f,e.box.y+e.box.h),{0,.28f,0});
+                cam.position=Vector3Add(cam.target,{e.facing*.75f,.65f,2.75f});cam.fovy=38;
+            }
+            if(std::getenv("HOLLOWROOT_KING_SWORD_PREVIEW")) {
+                cam.target=Vector3Add(W(e.box.x+e.box.w*.5f,e.box.y+e.box.h),{e.facing*1.2f,.9f,.4f});
+                cam.position=Vector3Add(cam.target,{-e.facing*.2f,.6f,4.5f});cam.fovy=38;
+            }
+            if(std::getenv("HOLLOWROOT_RUNE_STONE_PREVIEW") && !throneRuneStones.empty()) {
+                const Vector4* selected=&throneRuneStones.front();
+                for(const auto& stone:throneRuneStones)if(std::fabs(stone.x-40)<std::fabs(selected->x-40))selected=&stone;
+                cam.target={selected->x,levelRows-20+selected->y,selected->z};
+                cam.position=Vector3Add(cam.target,{.55f,.25f,1.9f});cam.fovy=38;
+            }
+        }
         break;
     }
 
@@ -533,9 +232,32 @@ void Renderer::SetupFrame(const Game& g) {
         if (g.lvl.exitKind != 1 && g.lvl.exitKind != 2) lights.push_back({ Vector3Add(W(g.lvl.exit.x, g.lvl.exit.y), { 0, 1.1f, 0.6f }), 7.5f, { 0.65f, 0.4f, 1.0f }, 1.8f });
         if (world::Underground(g.depth)) CaveLights(g);
         if (region == 2) RuinLights(g);
+        if(g.lvl.throneTerrace) {
+            const float floor=float(g.lvl.h-20);
+            for(int i=0;i<4;++i) {
+                Vector3 p=throne_magic::Orb(i,floor,g.time,throneWardBlend,g.throne.phase==3);
+                if(std::fabs(p.x-cam.target.x)<18)lights.push_back({p,5.2f,{.26f,.56f,1.f},g.throne.won?.15f:g.throne.ward?1.1f:.65f});
+            }
+            auto arc=throne_magic::SampleArc(g.time,g.throne.phase);
+            if(arc.power>0 && !g.throne.won)for(int pillar:{arc.from,arc.to})
+                lights.push_back({throne_magic::Anchor(pillar,floor),4.5f,{.35f,.62f,1.f},2.0f*arc.power});
+        }
+        if(g.lvl.throneTerrace)for(const auto& king:g.enemies)if(king.kind==HollowKing) {
+            const float x=king.box.x+king.box.w*.5f;
+            lights.push_back({W(x-70,king.box.y-55,-3.5f),10,{.43f,.64f,1.f},2.6f+g.flashT*8});
+            lights.push_back({W(x+80,king.box.y+40,3.5f),8,{.66f,.76f,.91f},.55f});
+            lights.push_back({W(x,king.box.y+50,.5f),3.8f,{1.f,.28f,.07f},g.throne.phase==3?1.5f:.25f});
+        }
         { int ug = world::Underground(g.depth) ? 1 : 0; SetShaderValue(groundSh, GetShaderLocation(groundSh, "underground"), &ug, SHADER_UNIFORM_INT); }
         if (g.remainsOk && !g.remainsFound)                   // the wisp's cold light just picks out the bones
             lights.push_back({ W(g.remains.x, g.remains.y - 26, -0.7f), 3.2f, { 0.6f, 0.8f, 1.0f }, 0.55f + 0.2f * std::sin(g.time * 1.7f) });
+        if (g.remainsOk && g.releaseT >= 0) {                 // the released soul lights its surroundings; the beam warms them
+            const float t = g.releaseT, rise = std::max(0.0f, t - 2.2f);
+            const float k = std::clamp(t * 2, 0.0f, 1.0f) * (1 - std::clamp((t - 6.3f) / 1.0f, 0.0f, 1.0f));
+            lights.push_back({ W(g.remains.x, g.remains.y - 30 - 18 * std::min(rise, 1.6f) - 80 * std::pow(std::max(0.0f, rise - 1.6f), 1.55f), -0.6f), 4.0f, { 0.6f, 0.8f, 1.0f }, 1.3f * k });
+            if (t > 2.9f && t < 7.8f) lights.push_back({ W(g.remains.x, g.remains.y - 40, 0.2f), 5.0f, { 1.0f, 0.85f, 0.6f },
+                                                         1.1f * std::clamp((t - 2.9f) / 0.7f, 0.0f, 1.0f) * (1 - std::clamp((t - 6.9f) / 0.9f, 0.0f, 1.0f)) });
+        }
         lights.push_back({ W(g.campfire.x, g.campfire.y - 20, 0.2f), 7.0f, { 1.0f, 0.6f, 0.25f },
                            2.2f + 0.35f * std::sin(g.time * 17) + 0.2f * std::sin(g.time * 29) });   // flickering campfire
         Vector3 pp = Vector3Add(W(g.pl.box.x + g.pl.box.w / 2, g.pl.box.y),playerBridgeOffset);
@@ -543,9 +265,13 @@ void Renderer::SetupFrame(const Game& g) {
         if (g.pl.swordTier) lights.push_back({ Vector3Add(pp, { 0.25f * g.pl.facing, 0.5f, 0.4f }), 3.5f, { 1.0f, 0.5f, 0.18f }, 0.9f + 0.15f * std::sin(g.time * 23) });   // the Flame Blade's glow
         for (const auto& a : g.arrows)                        // fire arrows carry their light
             if (a.fire && !a.stuck && lights.size() < 12) lights.push_back({ W(a.pos.x, a.pos.y, 0.3f), 3.5f, { 1.0f, 0.5f, 0.15f }, 1.6f });
+        if (g.GolemWaiting() && lights.size() < 12) {                // crystal light welling up out of the golem's sinkhole
+            const auto& lr = g.lvl.lair; const float cx = (lr.x0 + lr.x1 + 1) * 0.5f * world::TILE;
+            lights.push_back({ W(cx, (lr.bankRow + 4.0f) * world::TILE, 0.4f), 9.0f, { 0.45f, 0.75f, 1.0f }, 1.6f + 0.4f * std::sin(g.time * 1.6f) });
+        }
         for (const auto& b : g.bolts) {                       // flickering firelight that travels with the bolt
             float fl = 0.8f + 0.2f * std::sin(g.time * 41 + b.pos.x) + 0.12f * std::sin(g.time * 67), rs = RankS(b.shard ? 0 : b.rank);
-            if (lights.size() < 12) lights.push_back({ W(b.pos.x, b.pos.y, 0.5f), 4.0f + 2.5f * rs, { 1.0f, 0.45f + 0.1f * rs, 0.12f + 0.08f * rs }, 3.4f * fl * rs });
+            if (lights.size() < 12) lights.push_back({ W(b.pos.x, b.pos.y, 0.5f), 4.0f + 2.5f * rs, { 1.0f, 0.45f + 0.1f * rs, 0.12f + 0.08f * rs }, 3.4f * fl * rs * b.fade });
         }
         for (const auto& e : g.enemies)
             if (e.burnT > 0 && lights.size() < 12) lights.push_back({ W(e.box.x + e.box.w / 2, e.box.y, 0.5f), 3.5f, { 1.0f, 0.45f, 0.12f }, 1.6f + 0.4f * std::sin(g.time * 30 + e.box.x) });
@@ -581,6 +307,8 @@ void Renderer::SetupFrame(const Game& g) {
         SetShaderValueV(lit, locLightPos, lp, SHADER_UNIFORM_VEC4, nl);
         SetShaderValueV(lit, locLightCol, lc, SHADER_UNIFORM_VEC4, nl);
     }
+    if (entranceCliff.meshCount && std::fabs(cam.target.x-g.lvl.apron)<36.f)
+        SetFrameUniforms(cliffShader,&sunDir.x,&sunCol.x,&sky.x,&gnd.x,&fogCol.x,fogNear,fogFar,texel,nl,lp,lc);
     SetFrameUniforms(spriteSh, &sunDir.x, &sunCol.x, &sky.x, &gnd.x, &fogCol.x, fogNear, fogFar, texel, nl, lp, lc);
     SetFrameUniforms(groundSh, &sunDir.x, &sunCol.x, &sky.x, &gnd.x, &fogCol.x, fogNear, fogFar, texel, nl, lp, lc);
     SetFrameUniforms(foliageSh, &sunDir.x, &sunCol.x, &sky.x, &gnd.x, &fogCol.x, fogNear, fogFar, texel, nl, lp, lc);
@@ -589,6 +317,7 @@ void Renderer::SetupFrame(const Game& g) {
 }
 
 void Renderer::DrawSky(const Game& g) {
+    if(g.lvl.throneTerrace) { DrawThroneSky(g); return; }
     DrawRectangleGradientV(0, 0, sceneW, (int)(sceneH * 0.75f), skyTop, skyHor);
     DrawRectangle(0, (int)(sceneH * 0.75f) - 1, sceneW, sceneH, skyHor);
     if (under) { sunScreen = { 0.78f, 0.8f }; return; }        // underground: no sky, sun or clouds
@@ -623,6 +352,12 @@ void Renderer::DrawSky(const Game& g) {
 }
 
 void Renderer::DrawWorld(const Game& g) {
+    if (g.lvl.throneTerrace) DrawThroneTerrace(g);
+    // The opaque roadside face hides a large patch of forest or cavern beyond it.
+    if (entranceCliff.meshCount && std::fabs(cam.target.x-g.lvl.apron)<36.f) {
+        entranceCliff.materials[0].shader=shadowPass?depthSh:cliffShader;
+        DrawModel(entranceCliff,{0,0,0},1,WHITE);
+    }
     if (!shadowPass) {                                       // far scenery: gentle aerial haze instead of the full gameplay fog
         float fn = 40.0f, ff = 520.0f;
         SetShaderValue(lit, locFogNear, &fn, SHADER_UNIFORM_FLOAT); SetShaderValue(lit, locFogFar, &ff, SHADER_UNIFORM_FLOAT);
@@ -631,7 +366,7 @@ void Renderer::DrawWorld(const Game& g) {
     // background, so this self-lit mesh cannot cast a shadow on the forest.
     if (!shadowPass || g.depth > 3 || sunDir.z > 0.0f) {
         const float backdropLight = under ? 0.25f : (region == 2 && night > 0.3f) ? 0.3f : g.depth == 3 ? 0.50f : 0.8f;
-        Part(far, MatrixIdentity(), WHITE, shadowPass ? 0.0f : backdropLight);
+        if (far.meshCount) Part(far, MatrixIdentity(), WHITE, shadowPass ? 0.0f : backdropLight);
     }
     if (!shadowPass) {
         float fn = 16.0f, ff = night > 0.5f ? 110.0f : 175.0f;
@@ -674,9 +409,11 @@ void Renderer::DrawWorld(const Game& g) {
             if (gone <= 0.6f) { float k = 1.0f - gone / 0.6f; m = MatrixMultiply(MatrixMultiply(MatrixTranslate(-c.x, -c.y, -c.z), MatrixScale(k, k, k)), MatrixTranslate(c.x, c.y, c.z)); }
             else m = MatrixMultiply(MatrixMultiply(MatrixMultiply(MatrixTranslate(-c.x, -c.y, -c.z), MatrixRotateZ(ft * 1.6f * (H((int)i, 3) < 0.5f ? 1 : -1))), MatrixRotateX(ft * 0.7f)),
                                     MatrixTranslate(c.x, c.y - 4.5f * ft * ft, c.z));
-        } else if (tr > 0) m = MatrixTranslate(std::sin(g.time * 70) * 0.035f * (0.3f + tr / 0.55f), -0.04f * tr / 0.55f, 0);
+        } else if (tr > 0) { const float hold = i < g.lvl.crumbles.size() ? g.lvl.crumbles[i].hold : 0.55f;
+                             m = MatrixTranslate(std::sin(g.time * 70) * 0.035f * (0.3f + tr / hold), -0.04f * tr / hold, 0); }
         Part(crumbleModels[i], m, WHITE);
     }
+    DrawRemains(g);
     DrawBridges();
     if (setPiece.meshCount) Part(setPiece, MatrixIdentity(), WHITE);
     rlDisableBackfaceCulling();
@@ -712,6 +449,7 @@ void Renderer::DrawWorld(const Game& g) {
     if (!shadowPass) DrawLava(g);
     if (!shadowPass && under) DrawCaveAtmos(g);
     if (!shadowPass && region == 2) DrawRuinAtmos(g);
+    if (!shadowPass && g.lvl.throneTerrace) DrawThroneMagic(g);
     if (g.state == State::Title) return;
     // Side planes from the active pass: the sun sees a different volume than the player.
     const Matrix vp = MatrixMultiply(rlGetMatrixModelview(), rlGetMatrixProjection());
@@ -740,12 +478,15 @@ void Renderer::DrawWorld(const Game& g) {
         } else if (useHero && e.kind == 1 && goblinH.ok && it != canim.end() && it->second.cur >= 0) DrawGoblinRig(g, e, it->second);
         else if (useHero && e.kind == 3 && goblinH.ok && it != canim.end() && it->second.cur >= 0) DrawLizardRig(g, e, it->second);
         else if (e.kind == 2 && it != canim.end()) DrawSpider(g, e, it->second);
+        else if (e.kind==HollowKing) DrawHollowKing(g,e);
         else if (e.kind == 4) DrawGolem(g, e);
+        else if (e.kind==SkeletonWizard) DrawWizard(g,e);
         else if (e.kind == 5) DrawSentinel(g, e);
         else if (e.kind == 6) DrawTroll(g, e);
         else DrawWolf(g, e);
     }
     bridgeActorOffset={};
+    if (g.lvl.throneTerrace && !shadowPass) DrawThroneSignals(g);
     if (useHero) DrawCorpses(g);
     DrawRocks(g);
     DrawShocks(g);
@@ -762,8 +503,9 @@ float Renderer::GroundAt(const Game& g, float x, float z) const {      // top of
 
 void Renderer::DrawHudWorld(Game& g, float s, float offX, float offY) {
     if (g.state == State::Title) return;
+    DrawSoulText(g, s, offX, offY);
     auto ToHud = [&](Vector3 p) {
-        Vector2 v = GetWorldToScreenEx(p, cam, GetRenderWidth(), GetRenderHeight());
+        Vector2 v = GetWorldToScreenEx(p, cam, curW, curH);
         return Vector2{ (v.x - offX) / s, (v.y - offY) / s };
     };
     auto ActorOffset=[&](int uid){auto it=enemyBridgeOffsets.find(uid);return it==enemyBridgeOffsets.end()?Vector3{}:it->second;};
@@ -771,8 +513,8 @@ void Renderer::DrawHudWorld(Game& g, float s, float offX, float offY) {
         for (const Enemy& e : g.enemies) {
             if (!e.alive || (e.kind != 5 && e.kind != 6) || g.heavyHint[e.kind - 5]) continue;
             Vector3 center = Vector3Add(W(e.box.x + e.box.w * 0.5f, e.box.y + e.box.h * 0.5f), ActorOffset(e.uid));
-            Vector2 screen = GetWorldToScreenEx(center, cam, GetRenderWidth(), GetRenderHeight());
-            if (screen.x < 0 || screen.x >= GetRenderWidth() || screen.y < 0 || screen.y >= GetRenderHeight()) continue;
+            Vector2 screen = GetWorldToScreenEx(center, cam, curW, curH);
+            if (screen.x < 0 || screen.x >= curW || screen.y < 0 || screen.y >= curH) continue;
             g.ShowHeavyHint(e);
             break;
         }
@@ -791,6 +533,7 @@ void Renderer::DrawHudWorld(Game& g, float s, float offX, float offY) {
         DrawLineEx({ x1, y1 }, { x1 - L, y1 }, 1.2f, c); DrawLineEx({ x1, y1 }, { x1, y1 - L }, 1.2f, c);
     }
     for (const auto& e : g.enemies) {
+        if(e.kind==HollowKing) continue; // The king owns the painted phase bar.
         if (e.hp >= e.maxHp) continue;
         Vector2 a = ToHud(Vector3Add(W(e.box.x, e.box.y - 10, 0),ActorOffset(e.uid))), b = ToHud(Vector3Add(W(e.box.x + e.box.w, e.box.y - 10, 0),ActorOffset(e.uid)));
         float w = std::max(14.0f, b.x - a.x);
@@ -798,6 +541,7 @@ void Renderer::DrawHudWorld(Game& g, float s, float offX, float offY) {
         DrawRectangle((int)a.x, (int)a.y, (int)(w * std::max(0.0f, e.hp / e.maxHp)), 3, e.elite ? Color{ 255, 200, 60, 255 } : Color{ 230, 60, 60, 255 });
     }
     for (const auto& l : g.loot) {                        // names over gear near the hero, in the rarity colour
+        if(g.lvl.throneTerrace && g.throne.active) continue;
         if (std::fabs(l.pos.x - (g.pl.box.x + g.pl.box.w / 2)) > 230 || std::fabs(l.pos.y - g.pl.box.y) > 130 || l.age < 0.4f) continue;
         Vector2 p = ToHud(W(l.pos.x, l.pos.y - 34, 0.25f));
         const std::string n = items::Name(l.it);
@@ -817,10 +561,27 @@ void Renderer::DrawHudWorld(Game& g, float s, float offX, float offY) {
 void Renderer::Draw(Game& g) {
     frameDt = GetFrameTime();
     if (IsKeyPressed(KEY_F3)) useSprites = !useSprites;
-    if (!built || g.lvl.seed != builtSeed || g.lvl.depth != builtDepth) Build(g);
+    if (!built || g.lvl.seed != builtSeed || g.lvl.depth != builtDepth) { Build(g); if (levelHashPath) WriteLevelHash(); }
     UpdateGuardianTurns(g);
     UpdateBridges(g);
-    int sw = GetRenderWidth(), sh = GetRenderHeight();   // real framebuffer size (Windows display scaling)
+    const int fbW = GetRenderWidth(), fbH = GetRenderHeight();   // real framebuffer size (Windows display scaling)
+    int sw = fbW, sh = fbH;
+    int gw = 0, gh = 0;
+    const bool view = g.GameResolution(gw, gh);                  // Fullscreen / Borderless below the screen size: draw the frame at the game resolution
+    const float dpi = (float)fbW / std::max(1, GetScreenWidth());
+    if (view) {
+        sw = std::max(64, (int)std::lround(gw * dpi)); sh = std::max(36, (int)std::lround(gh * dpi));
+        const bool stretch = g.displayMode == DisplayMode::Fullscreen;
+        const float scrW = (float)GetScreenWidth(), scrH = (float)GetScreenHeight();
+        if (stretch) { const float k = std::min(scrW / gw, scrH / gh); gViewRect = { (scrW - gw * k) / 2, (scrH - gh * k) / 2, gw * k, gh * k }; }
+        else gViewRect = { std::floor((scrW - gw) / 2), std::floor((scrH - gh) / 2), (float)gw, (float)gh };
+        if (sw != outW || sh != outH) {
+            if (outW) UnloadRenderTexture(outRT);
+            outRT = LoadRenderTexture(sw, sh); SetTextureFilter(outRT.texture, TEXTURE_FILTER_BILINEAR);
+            outW = sw; outH = sh;
+        }
+    } else gViewRect = {};
+    curW = sw; curH = sh;
     // supersampling by graphics quality: Low 1x, High up to 2x within ~4K internally, Ultra 2x (up to ~6K)
     const int q = std::clamp(g.gfxQuality, 0, 2);
     float ss = q == 0 ? 1.0f : q == 1 ? std::clamp(3840.0f / std::max(sw, 1), 1.0f, 2.0f) : std::clamp(5760.0f / std::max(sw, 1), 1.0f, 2.0f);
@@ -845,6 +606,28 @@ void Renderer::Draw(Game& g) {
     if (useHero) UpdateCreatures(g);
 
     SetupFrame(g);
+    // Project the view corners onto a slab enclosing the gameplay lane and its shadows.
+    // Recompute offsets only if the camera geometry or aspect changes.
+    static Camera3D previous{};
+    static float aspectBefore=0,leftOffset=0,rightOffset=0;
+    const float aspect=float(sw)/sh;
+    Vector3 arm=Vector3Subtract(cam.position,cam.target);
+    if(std::fabs(aspect-aspectBefore)>.0001f || cam.fovy!=previous.fovy ||
+       Vector3DistanceSqr(arm,Vector3Subtract(previous.position,previous.target))>.00001f ||
+       std::fabs(cam.target.z-previous.target.z)>.001f) {
+        leftOffset=1e9f; rightOffset=-1e9f;
+        for(int x:{0,sw})for(int y:{0,sh}){
+            Ray ray=GetScreenToWorldRayEx({float(x),float(y)},cam,sw,sh);
+            for(float z:{-1.5f,1.5f}){
+                float dx=ray.position.x+(z-ray.position.z)*ray.direction.x/ray.direction.z-cam.target.x;
+                leftOffset=std::min(leftOffset,dx); rightOffset=std::max(rightOffset,dx);
+            }
+        }
+        previous=cam; aspectBefore=aspect;
+    }
+    g.pursuitCamera=cam; g.pursuitWidth=sw; g.pursuitHeight=sh;
+    g.pursuitLeft=(cam.target.x+leftOffset)*world::TILE;
+    g.pursuitRight=(cam.target.x+rightOffset)*world::TILE;
 
     // 1) shadow map from the sun
     shadowPass = true;
@@ -893,7 +676,7 @@ void Renderer::Draw(Game& g) {
     rlActiveTextureSlot(0);
     rlSetClipPlanes(RL_CULL_DISTANCE_NEAR, RL_CULL_DISTANCE_FAR);
 
-    // 3) post-process to screen, then HUD (virtual 640x360 scaled up)
+    // 3) post-process to screen, then HUD (virtual 640x360 scaled up); at a lower game resolution into outRT, then onto the screen
     BeginDrawing();
     ClearBackground(BLACK);
     Vector2 texel = { 1.0f / sw, 1.0f / sh };
@@ -945,6 +728,7 @@ void Renderer::Draw(Game& g) {
     rlActiveTextureSlot(11);
     rlDisableTexture();
     rlActiveTextureSlot(0);
+    if (view) { BeginTextureMode(outRT); ClearBackground(BLACK); }
     {                                                             // FXAA -> screen
         Vector2 tx = { 1.0f / sw, 1.0f / sh };
         SetShaderValue(fxaa, GetShaderLocation(fxaa, "texel"), &tx, SHADER_UNIFORM_VEC2);
@@ -960,37 +744,21 @@ void Renderer::Draw(Game& g) {
     BeginMode2D(hud);
     DrawHudWorld(g, s, offX, offY);
     g.DrawOverlay();
+    if (g.state==State::Playing) g.DrawKingHud(kingBar);
     EndMode2D();
+    if (view) {                                                   // the game picture onto the screen: stretched (Fullscreen) or centred 1:1 (Borderless)
+        EndTextureMode();
+        ClearBackground(BLACK);
+        const Rectangle d = { gViewRect.x * dpi, gViewRect.y * dpi, gViewRect.width * dpi, gViewRect.height * dpi };
+        DrawTexturePro(outRT.texture, { 0, 0, (float)sw, -(float)sh }, d, { 0, 0 }, 0, WHITE);
+        rlDrawRenderBatchActive();                                // flush before a screenshot reads the screen
+    }
     if (shotPath) {                                      // own capture: TakeScreenshot over-reads on scaled Windows displays
-        Image im = { rlReadScreenPixels(sw, sh), sw, sh, 1, PIXELFORMAT_UNCOMPRESSED_R8G8B8A8 };
+        Image im = { rlReadScreenPixels(fbW, fbH), fbW, fbH, 1, PIXELFORMAT_UNCOMPRESSED_R8G8B8A8 };
         ImageFormat(&im, PIXELFORMAT_UNCOMPRESSED_R8G8B8);
         ExportImage(im, shotPath);
         UnloadImage(im);
         shotPath = nullptr;
     }
     EndDrawing();
-}
-
-void Renderer::LoadScene(int w, int h) {
-    scene = RenderTexture2D{};
-    scene.id = rlLoadFramebuffer();
-    rlEnableFramebuffer(scene.id);
-    scene.texture.id = rlLoadTexture(nullptr, w, h, PIXELFORMAT_UNCOMPRESSED_R8G8B8A8, 1);
-    scene.texture.width = w; scene.texture.height = h;
-    scene.texture.format = PIXELFORMAT_UNCOMPRESSED_R8G8B8A8; scene.texture.mipmaps = 1;
-    scene.depth.id = rlLoadTextureDepth(w, h, false);
-    scene.depth.width = w; scene.depth.height = h; scene.depth.format = 19; scene.depth.mipmaps = 1;
-    rlFramebufferAttach(scene.id, scene.texture.id, RL_ATTACHMENT_COLOR_CHANNEL0, RL_ATTACHMENT_TEXTURE2D, 0);
-    rlFramebufferAttach(scene.id, scene.depth.id, RL_ATTACHMENT_DEPTH, RL_ATTACHMENT_TEXTURE2D, 0);
-    rlFramebufferComplete(scene.id);
-    rlDisableFramebuffer();
-    SetTextureFilter(scene.texture, TEXTURE_FILTER_BILINEAR);
-    sceneW = w; sceneH = h;
-}
-
-void Renderer::UnloadScene() {
-    rlUnloadFramebuffer(scene.id);
-    rlUnloadTexture(scene.texture.id);
-    rlUnloadTexture(scene.depth.id);
-    sceneW = sceneH = 0;
 }

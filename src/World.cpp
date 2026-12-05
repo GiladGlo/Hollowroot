@@ -146,6 +146,7 @@ static Level TryGenerate(uint32_t seed, int depth) {
         for (int k = 1; k * 3 < LAIR_DEPTH; ++k) {
             int a = L.lair.x0 + (k % 2 ? 0 : 3);
             for (int xx = a; xx < a + 3; ++xx) L.tiles[(size_t)(L.lair.bankRow + 3 * k) * L.w + xx] = Platform;
+            if ((k + 1) * 3 >= LAIR_DEPTH) { Crumble c; c.x0 = a; c.x1 = a + 2; c.row = L.lair.bankRow + 3 * k; c.hold = 1.6f; c.lair = true; L.crumbles.push_back(c); }   // the lowest ledge, right over the arena: no perch to shoot the golem from
         }
 
     // 2) One-way platforms (one chance per chunk)
@@ -229,7 +230,9 @@ static Level TryGenerate(uint32_t seed, int depth) {
     L.decor.erase(std::remove_if(L.decor.begin(), L.decor.end(), [&](const Decor& d) {      // keep the climbing trees clear
         for (const auto& t : L.climbs) if (std::fabs(d.x / TILE - t.cx) < 5 && d.kind != 2) return true;
         return false; }), L.decor.end());
-    L.start = { 3 * (float)TILE + 16, L.surf[3] * (float)TILE };
+    // Give the ranger's rear boot room against the uphill riser on the crypt landing.
+    const float startOffset=L.entryKind==1 ? TILE*.875f : TILE*.5f;
+    L.start = { 3 * (float)TILE + startOffset, L.surf[3] * (float)TILE };
     L.exit  = { (L.w - 4) * (float)TILE + 16, L.surf[L.w - 4] * (float)TILE };
     return L;
 }

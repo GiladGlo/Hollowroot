@@ -26,9 +26,10 @@ struct Box { float x = 0, y = 0, w = 0, h = 0; };
 
 struct Decor { float x, y, scale; int kind; };   // kind 0 = tree, 1 = bush, 2 = rock
 struct ClimbTree { int cx = 0, groundRow = 0, topRow = 0; Vec cache; };   // giant tree: trunk at column cx, zig-zag branches, treasure on the top branch
-struct Crumble { int x0 = 0, x1 = 0, row = 0; };                         // a rotten branch (platform tiles) that breaks shortly after you land on it
+struct Crumble { int x0 = 0, x1 = 0, row = 0; float hold = 0.55f; bool lair = false; };   // a rotten branch (platform tiles) that breaks after you stand on it `hold` s; lair: the golem pit's lowest ledge, regrows only once the golem is dead
 
 struct Level {
+    bool throneTerrace = false;
     int depth = 1;
     uint32_t seed = 0;
     int w = 0, h = 0;

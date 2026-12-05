@@ -57,6 +57,24 @@ void Renderer::LoadHero() {
             // The hood is the outfit's only mesh entirely above the shoulders.
             for (int i=0;i<m.meshCount;++i) {
                 BoundingBox box=GetMeshBoundingBox(m.meshes[i]);
+                // Identify the ranger garment pieces in their unposed model space.
+                bool boot=box.min.y<.01f && box.max.y>.53f && box.max.y<.58f;
+                bool chest=box.min.y>.89f && box.min.y<.94f && box.max.y>1.58f && box.max.y<1.62f;
+                if ((boot || chest) && m.meshes[i].texcoords) {
+                    auto& surface=boot?bootSurface:chestSurface;
+                    surface.mesh=i;
+                    Mesh& mesh=m.meshes[i];
+                    surface.uv.resize(mesh.vertexCount*2);
+                    for (int k=0;k<mesh.vertexCount;++k) {
+                        const float* p=mesh.vertices+3*k;
+                        float cx=boot?std::copysign(.105f,p[0]):0.f;
+                        float u=std::atan2(std::fabs(p[0]-cx),p[2]+(boot?.06f:.032f))/PI;
+                        float v=(p[1]-box.min.y)/(box.max.y-box.min.y);
+                        surface.uv[2*k]=((boot?256.f:0.f)+.5f+255*u)/512;
+                        surface.uv[2*k+1]=(.5f+255*v)/256;
+                    }
+                }
+                if(box.min.x>.12f && box.max.x>.34f && box.max.x<.37f && box.min.y>1.43f) rangerShoulder=i;
                 if (box.min.y>1.50f && box.max.y>1.80f) heroHoodMesh=i;
             }
         }
@@ -64,6 +82,12 @@ void Renderer::LoadHero() {
         if (std::strcmp(file,"Hero_Head.gltf")==0) {
             for (int i=0;i<m.boneCount;++i) {
                 const Matrix inv=MatrixInvert(HMat(m.bindPose[i]));
+                if (!std::strcmp(m.bones[i].name,"upperarm_l") || !std::strcmp(m.bones[i].name,"upperarm_r")) {
+                    float x=m.bindPose[i].translation.x;
+                    int side=x>0;
+                    shoulderBone[side]=map[i];
+                    shoulderBind[side]=Mul(Tz(std::copysign(.219f,x),1.495f,-.06f),inv);
+                }
                 if (std::strcmp(m.bones[i].name,"Head")==0) {
                     heroHeadBone=map[i];
                     helmetBind=Mul(Tz(0,1.716f,.002f),inv);
@@ -321,19 +345,40 @@ void Renderer::DrawHero(const Game& g) {
     const int bowMesh=bowItem.Empty()?PM_BOW:PM_BOW_0+bowItem.ArtTier();
     const float bowSize=bowItem.Empty()?1.f:.90f+.10f*bowItem.ArtTier();
     const bool wearingHelmet=!helmet.Empty() && heroHeadBone>=0;
+    const auto& armor=p.gear[items::SL_ARMOR];
+    const auto& boots=p.gear[items::SL_BOOTS];
+    auto fit=[&](WornSurface& surface,const items::Item& item) {
+        if (surface.mesh<0 || heroOutfitPart<0) return;
+        bool active=!item.Empty() && wearableTextures[item.ArtTier()].id;
+        if (surface.active==active) return;
+        Mesh& mesh=heroM[heroOutfitPart].meshes[surface.mesh];
+        UpdateMeshBuffer(mesh,1,active?surface.uv.data():mesh.texcoords,2*mesh.vertexCount*sizeof(float),0);
+        surface.active=active;
+    };
+    fit(chestSurface,armor);
+    fit(bootSurface,boots);
+    bool goldShoulders=chestSurface.active && armor.ArtTier()==2 && shoulderBone[0]>=0 && shoulderBone[1]>=0;
     for (int i=0;i<(int)heroM.size();++i) {
         if (wearingHelmet && i==heroHairPart) continue;
-        if (wearingHelmet && i==heroOutfitPart && heroHoodMesh>=0) {
+        if (i==heroOutfitPart && (wearingHelmet || chestSurface.active || bootSurface.active)) {
             // Borrow each mesh and its material assignment from the animated outfit.
             Model part=heroM[i];
             part.meshCount=1;
-            for (int j=0;j<heroM[i].meshCount;++j) if (j!=heroHoodMesh) {
+            for (int j=0;j<heroM[i].meshCount;++j) {
+                if ((wearingHelmet && j==heroHoodMesh) || (goldShoulders && j==rangerShoulder)) continue;
                 part.meshes=heroM[i].meshes+j;
                 part.meshMaterial=heroM[i].meshMaterial+j;
+                auto& tex=part.materials[*part.meshMaterial].maps[MATERIAL_MAP_DIFFUSE].texture;
+                Texture2D original=tex;
+                if (j==chestSurface.mesh && chestSurface.active) tex=wearableTextures[armor.ArtTier()];
+                if (j==bootSurface.mesh && bootSurface.active) tex=wearableTextures[boots.ArtTier()];
                 Part(part,root,tint);
+                tex=original;
             }
         } else Part(heroM[i],root,tint);
     }
+    if (goldShoulders) for (int side=0;side<2;++side)
+        Part(pm[PM_GOLD_SHOULDER],Mul(shoulderBind[side],Mul(HMat(hPose[shoulderBone[side]]),root)),tint);
     if (wearingHelmet)
         Part(pm[PM_HELM_0+helmet.ArtTier()],Mul(helmetBind,Mul(HMat(hPose[heroHeadBone]),root)),tint);
 

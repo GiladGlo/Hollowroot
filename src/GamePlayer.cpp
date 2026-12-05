@@ -94,7 +94,10 @@ void Game::UpdatePlayer(float dt) {
     float g = (p.vel.y < 0 && !in.jumpH) ? GRAVITY * 2.2f : GRAVITY;
     p.vel.y = std::min(p.vel.y + g * dt, MAX_FALL);
 
-    p.hp = std::min(st.MaxHp(), p.hp + st.HpRegen() * dt);
+    p.hpRegenDelay=std::max(0.f,p.hpRegenDelay-dt);
+    const bool bossCombat=lvl.throneTerrace && throne.active;
+    const float regen=bossCombat?0.f:st.HpRegen();
+    if(p.hpRegenDelay<=0)p.hp=std::min(st.MaxHp(),p.hp+regen*dt);
     p.riposteT = std::max(0.0f, p.riposteT - dt); p.wardCd -= dt;
     if (p.shieldT > 0) { p.shieldT -= dt; if (p.shieldT <= 0) p.shield = 0; }
 
@@ -169,7 +172,7 @@ noSwing:
         if ((!in.bowHeld || shaky) && p.drawHold >= BOW_DRAW) {
             if (shaky && in.bowHeld) { p.charge *= 0.5f; Text({ Center(p.box).x, p.box.y - 12 }, "shaky!", { 255, 160, 120, 255 }); }
             Arrow a;
-            a.pos = from; a.vel = v; a.charge = p.charge;
+            a.pos = from; a.vel = v; a.charge = p.charge; a.origin = from; a.range = BOW_RANGE * (1.0f + 0.4f * p.charge);
             a.crit = p.charge >= 0.98f || rng.Chance(st.CritChance());
             a.dmg = 9.0f * st.RangedMult() * WeaponMult() * (1.0f + 1.5f * p.charge) * (a.crit ? st.CritMult() : 1.0f);
             a.life = 2.6f;
@@ -295,6 +298,7 @@ noSwing:
 
 // Simple auto-player for screenshot / balance runs (--bot): walk right, fight what's close, jump gaps
 Game::Input Game::BotInput(float dt) {
+    if (lvl.throneTerrace) return KingBotInput(dt);
     Input in{};
     botT += dt;
     if (pl.hanging) {                                            // on a ledge: pull up as soon as there's the stamina for it
@@ -356,6 +360,7 @@ void Game::DamagePlayer(float dmg, float knockDir) {
         Burst(Center(pl.box), { 140, 190, 255, 255 }, 6, 110);
     }
     pl.hp -= dmg;
+    if(dmg>0)pl.hpRegenDelay=4;
     if (pl.hp > 0) Sfx("hurt", Center(pl.box), 0.8f);
     pl.invuln = 0.7f; pl.hurtFlash = 0.2f;
     if (!Has(items::L_STONEHEART)) { pl.vel.x = knockDir * 220.0f; pl.vel.y = -220.0f; }
@@ -367,14 +372,20 @@ void Game::DamagePlayer(float dmg, float knockDir) {
 
 void Game::GainXp(int xp) {
     if (pl.level >= rpg::kMaxLevel) return;
+    if (Blessed()) xp = (int)std::ceil(xp * 1.1f);               // Soul's Blessing
     pl.xp += xp;
     while (pl.level < rpg::kMaxLevel && pl.xp >= rpg::XpToNext(pl.level)) {
         pl.xp -= rpg::XpToNext(pl.level);
         pl.level++;
         pl.attrPoints += 3;
         pl.skillPoints += 1;
+        const float health=pl.hp;
+        if(bot && lvl.throneTerrace) {
+            pl.st.str+=2;pl.st.vit+=1;pl.attrPoints-=3;
+            if(pl.tree[skills::AR_ATTUNE]<skills::NODES[skills::AR_ATTUNE].maxRank) {++pl.tree[skills::AR_ATTUNE];--pl.skillPoints;}
+        }
         RecalcBonus();
-        pl.hp = pl.st.MaxHp();
+        pl.hp=std::min(health,pl.st.MaxHp());
         Text({ Center(pl.box).x, pl.box.y - 16 }, "LEVEL UP!", { 255, 220, 80, 255 });
         SfxUi("levelup", 0.8f);
         Burst(Center(pl.box), { 255, 220, 80, 255 }, 30, 200);

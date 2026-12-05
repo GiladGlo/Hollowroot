@@ -89,9 +89,22 @@ void Renderer::DrawFx(const Game& g) {
             Vector3 m = Vector3Lerp(a, b2, 0.5f);
             Part(sphere, MatrixMultiply(MatrixMultiply(MatrixScale(len * 1.7f + th, th * 2, th * 2), rot), MatrixTranslate(m.x, m.y, m.z)), c, em);   // overlapping: reads as one smooth root
         };
+        if (g.GolemWaiting() && std::fabs((g.lvl.lair.x0 + g.lvl.lair.x1) * 0.5f * world::TILE - g.cam.x) < 34 * world::TILE) {   // crystal motes drift up out of the golem's pit
+            const auto& lr = g.lvl.lair;
+            if (FR(0, 1) < fdt * 26) {
+                const float x = FR(lr.x0 + 0.5f, lr.x1 + 0.5f) * world::TILE, y = FR(lr.bankRow + 2.0f, lr.floorRow - 0.5f) * world::TILE;
+                const Vector3 p = W(x, y, FR(-1.2f, 0.9f));
+                SpawnFlame(p, { FR(-0.15f, 0.15f), FR(0.9f, 1.6f), FR(-0.1f, 0.1f) }, FR(2.2f, 3.4f), FR(0.07f, 0.14f), 7,
+                           FR(0, 1) < 0.7f ? Color{ 120, 215, 255, 255 } : Color{ 200, 245, 255, 255 });
+            }
+            const float pulse = 0.75f + 0.25f * std::sin(g.time * 1.6f);
+            const float cx = (lr.x0 + lr.x1 + 1) * 0.5f * world::TILE;
+            glows.push_back({ W(cx, (lr.bankRow + 1.5f) * world::TILE, -0.3f), 3.6f, { 90, 180, 255, (unsigned char)(34 * pulse) } });   // the glow spilling up past the bridge
+            glows.push_back({ W(cx, (lr.floorRow - 2.0f) * world::TILE, -0.3f), 4.5f, { 110, 200, 255, (unsigned char)(60 * pulse) } });
+        }
         for (const auto& b : g.bolts) {                       // rank 1: a small ember-orange bolt .. rank 5: a white-hot comet with a long trail
             Vector3 p = W(b.pos.x, b.pos.y, 0.25f);
-            const float rs = RankS(b.shard ? 0 : b.rank), rk = b.shard ? 0.0f : (b.rank - 1) / 4.0f;
+            const float rs = RankS(b.shard ? 0 : b.rank) * (0.35f + 0.65f * b.fade), rk = b.shard ? 0.0f : (b.rank - 1) / 4.0f;   // fade: shrinks and dims past half range
             float dir = b.vel.x < 0 ? -1.0f : 1.0f;
             const float travel = std::fabs(b.vel.x) / world::TILE * fdt;      // fill the whole distance moved this frame
             int n = (int)((3 + travel * 26) * rs);
@@ -104,8 +117,8 @@ void Renderer::DrawFx(const Game& g) {
             if (FR(0, 1) < fdt * 30 * rs) SpawnFlame(p, { -dir * FR(1, 3), FR(0.5f, 2.0f), FR(-1, 1) }, FR(0.3f, 0.6f), 0.06f, 2);
             Color heart = Mix(Color{ 255, 190, 110, 255 }, Color{ 250, 250, 255, 255 }, rk);   // hotter = whiter
             Part(sphere, Box({ 0.17f * rs, 0.17f * rs, 0.17f * rs }, p), heart, 2.5f + 1.5f * rk);
-            glows.push_back({ p, 1.1f * rs, { 255, (unsigned char)(90 + 40 * rk), (unsigned char)(25 + 30 * rk), (unsigned char)(60 + 40 * rk) } });
-            glows.push_back({ p, 0.45f * rs, { 255, 230, 160, 150 } });
+            glows.push_back({ p, 1.1f * rs, { 255, (unsigned char)(90 + 40 * rk), (unsigned char)(25 + 30 * rk), (unsigned char)((60 + 40 * rk) * b.fade) } });
+            glows.push_back({ p, 0.45f * rs, { 255, 230, 160, (unsigned char)(150 * b.fade) } });
             if (rk >= 0.99f) glows.push_back({ p, 0.3f, { 200, 220, 255, 170 } });               // rank 5: a blue-white core
         }
         for (const auto& e : g.enemies) {                     // rank-5 status effects: crackling stun, bleeding thorns
@@ -764,6 +777,7 @@ void Renderer::DrawFx(const Game& g) {
         float sz = q.size * (0.75f + 0.5f * std::sin(t * 3.1416f));
         DrawBillboard(cam, fireTex, q.p, sz, c);
     }
+    DrawSoulFx(g);
     for (const auto& gl : glows) {                       // soft camera-facing halos (no visible sphere edges)
         Color c = gl.c;
         c.a = (unsigned char)std::min(255, c.a * 2);

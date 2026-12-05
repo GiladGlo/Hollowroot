@@ -60,8 +60,8 @@ struct Stats {
     float StaminaRegen() const { return 12.0f + 0.6f * A(); }           // 15/s at AGI 5
     float RollCooldown() const { return 0.45f * std::max(0.5f, 1.0f - 0.01f * (A() - 5)); }
     float Cdr() const          { return std::min(0.4f, b.cdr); }
-    // armor -> damage reduction; softened by depth so deeper enemies punch through (max 65%)
-    float Reduction(int depth) const { return b.armor <= 0 ? 0.0f : std::min(0.65f, b.armor / (b.armor + 40.0f + 15.0f * depth)); }
+    // armor -> damage reduction; softened by depth so deeper enemies punch through (max 50%)
+    float Reduction(int depth) const { return b.armor <= 0 ? 0.0f : std::min(0.50f, b.armor / (b.armor + 40.0f + 15.0f * depth)); }
 };
 
 struct Rng {

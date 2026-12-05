@@ -94,15 +94,117 @@ MB BowMesh(int tier) {
 }
 }
 
+// Painted garment patterns. U runs from the center front around either side;
+// V runs from hem to collar (or sole to cuff). Both halves share the same map.
+namespace {
+float Fraction(float x) { return x-std::floor(x); }
+Color ChestPattern(int tier,float u,float v,float grain) {
+    Color c;
+    if (tier==0) {
+        float slash=std::fabs(Fraction(u*6+v*5)-.5f);
+        float back=std::fabs(Fraction(u*6-v*5)-.5f);
+        float pad=std::min(1.f,11.f*std::min(slash,back));
+        c=Shade({147,89,44,255},(.66f+.36f*pad)*grain);
+        if(u<.045f) c=Shade({94,56,32,255},grain);
+        if(u<.065f && std::fabs(Fraction(v*6)-.5f)<.055f) c={191,150,80,255};
+    } else if(tier==1) {
+        float row=std::floor(v*34);
+        float x=Fraction(u*22+.5f*std::fmod(row,2.f))-.5f;
+        float y=Fraction(v*34)-.5f;
+        float ring=std::hypot((x+y*.26f)*2.28f,y*1.85f);
+        float wire=std::clamp(1.f-std::fabs(ring-.76f)*4.5f,0.f,1.f);
+        c=Mix({54,60,61,255},{179,184,177,255},wire*(.72f-.38f*y));
+        c=Shade(c,grain);
+    } else {
+        float row=std::floor(v*14);
+        float x=Fraction(u*11+.5f*std::fmod(row,2.f))-.5f;
+        float y=Fraction(v*14);
+        float lip=Fraction(y-.72f*std::fabs(x));
+        c=Shade({149,164,177,255},grain*(.58f+.43f*lip+.16f*(.5f-x)));
+        if(lip>.89f)c={196,202,198,255};
+        if(v>.85f-.10f*std::min(1.f,u*5)) c={46,62,88,255};
+        float gem=u/.10f+std::fabs(v-.79f)/.086f;
+        if(gem<1.18f)c=gem>1?Color{224,169,66,255}:Shade(Color{45,147,209,255},1.12f-.42f*gem);
+    }
+    if(v<.038f || v>.955f) c=Shade(tier==2?Color{201,154,68,255}:Color{91,59,39,255},grain);
+    return c;
+}
+Color BootPattern(int tier,float u,float v,float grain) {
+    const Color gold={206,159,70,255}, iron={146,160,166,255};
+    float crease=.93f+.07f*std::cos(v*51+2.6f*std::sin(u*8));
+    Color c=Shade(tier==0?Color{146,91,52,255}:Color{93,61,38,255},grain*crease);
+    if(tier && v>.27f && u<.58f && v<.92f-.09f*u) {
+        float edge=.55f-.12f*std::sin(v*PI);
+        if(u<edge) c=Shade(tier==1?iron:Color{139,150,161,255},grain*(1.15f-.48f*u));
+        if(tier==2 && (std::fabs(u-edge)<.034f || u<.028f)) c=gold;
+    }
+    if(tier==2 && v<.27f && u<.60f) {
+        float lip=Fraction((v+u*.04f)*17);
+        c=lip>.80f?gold:Shade(iron,.78f+.22f*lip);
+    }
+    for(float band:{.34f,.66f,.88f}){
+        float dist=std::fabs(v-band-.022f*u);
+        if(dist<(tier?.027f:.014f)) {
+            c=Shade(tier==2?gold:Color{74,47,29,255},grain);
+            if(tier && std::fabs(u-.46f)<.071f && (dist>.015f || std::fabs(u-.46f)>.045f))c=gold;
+        }
+    }
+    if(v>.94f)c=Shade(tier==2?gold:Color{99,63,39,255},grain);
+    if(v<.032f)c={59,45,34,255};
+    return c;
+}
+MB ShoulderPlate() {
+    MB m;
+    for(int i=0;i<3;++i) {
+        float y=.063f-.036f*i,r=1.f-.08f*i;
+        Ellipsoid(m,{0,y,0},{.132f*r,.064f,.138f*r},{176,121,48,255},7,14,{97,73,42,255});
+        Ellipsoid(m,{0,y+.012f,-.002f},{.127f*r,.065f,.134f*r},{218,173,81,255},7,14,{159,110,45,255});
+    }
+    return m;
+}
+}
+
+void Renderer::BuildWearableTextures() {
+    constexpr int size=256;
+    for(int tier=0;tier<3;++tier) {
+        Image image=GenImageColor(size*2,size,WHITE);
+        auto* pixels=static_cast<Color*>(image.data);
+        for(int y=0;y<size;++y) for(int x=0;x<size;++x) {
+            float u=x/(size-1.f),v=y/(size-1.f),grain=.93f+.14f*H(x,y,817);
+            pixels[y*size*2+x]=ChestPattern(tier,u,v,grain);
+            pixels[y*size*2+x+size]=BootPattern(tier,u,v,grain);
+        }
+        wearableTextures[tier]=LoadTextureFromImage(image);
+        UnloadImage(image);
+        GenTextureMipmaps(&wearableTextures[tier]);
+        SetTextureFilter(wearableTextures[tier],TEXTURE_FILTER_TRILINEAR);
+        SetTextureWrap(wearableTextures[tier],TEXTURE_WRAP_CLAMP);
+    }
+}
+
 void Renderer::BuildPlayerModel() {
+    BuildWearableTextures();
     pm.assign(PM_COUNT, Model{});
     auto Make = [&](int id, MB& m) { pm[id] = LoadModelFromMesh(m.Build()); };
+    MB shoulder=ShoulderPlate();
+    Make(PM_GOLD_SHOULDER,shoulder);
+    auto MakeWorn=[&](int id,MB& m,bool boot,float bottom,float span) {
+        m.t.clear();
+        for (size_t i=0;i<m.p.size()/3;++i) {
+            float u=std::atan2(std::fabs(m.p[i*3+2]),m.p[i*3])/PI;
+            float v=std::clamp((m.p[i*3+1]-bottom)/span,0.f,1.f);
+            m.t.push_back(((boot?256.f:0.f)+.5f+255*u)/512);
+            m.t.push_back((.5f+255*v)/256);
+            for(int channel=0;channel<3;++channel) m.c[4*i+channel]=255;
+        }
+        Make(id,m);
+    };
     { MB m; LimbMesh(m, 0.25f, 0.068f, 0.052f, kPants, Shade(kPants, 0.9f), 0.12f); Make(PM_THIGH, m); }
-    { MB m; LimbMesh(m, 0.24f, 0.05f, 0.043f, kPants, kPants, 0.15f, 0.42f, kBoot); Make(PM_SHIN, m); }
+    { MB m; LimbMesh(m, 0.24f, 0.05f, 0.043f, kPants, kPants, 0.15f, 0.42f, kBoot); Make(PM_SHIN, m); MakeWorn(PM_WORN_SHIN,m,true,-.31f,.31f); }
     {   MB m;                                                   // boot: rounded foot + folded cuff
         Ellipsoid(m, { 0.035f, -0.025f, 0 }, { 0.1f, 0.05f, 0.052f }, kBoot, 8, 14, Shade(kBoot, 0.7f));
         Ellipsoid(m, { -0.005f, 0.05f, 0 }, { 0.058f, 0.03f, 0.058f }, Shade(kBoot, 1.2f), 6, 12);
-        Make(PM_BOOT, m); }
+        Make(PM_BOOT, m); MakeWorn(PM_WORN_BOOT,m,true,-.075f,.47f); }
     { MB m; LimbMesh(m, 0.2f, 0.052f, 0.042f, kTunic, Shade(kTunic, 0.92f), 0.1f); Make(PM_UPPER, m); }
     { MB m; LimbMesh(m, 0.19f, 0.042f, 0.034f, kTunic, kTunic, 0.08f, 0.55f, kGlove); Make(PM_FORE, m); }
     {   MB m;
@@ -123,11 +225,11 @@ void Renderer::BuildPlayerModel() {
         Ellipsoid(m, { 0.02f, 0.045f, 0.142f }, { 0.045f, 0.04f, 0.022f }, Shade(kVest, 0.8f), 6, 10);   // pouch
         Ellipsoid(m, { 0.1f, 0.045f, 0.0f }, { 0.01f, 0.022f, 0.03f }, kGold, 5, 8);                      // buckle
         for (int k = 0; k < 3; ++k) Ellipsoid(m, { 0.104f, 0.15f + k * 0.06f, 0 }, { 0.008f, 0.01f, 0.01f }, kGold, 4, 6);   // jerkin clasps
-        Make(PM_TORSO, m); }
+        Make(PM_TORSO, m); MakeWorn(PM_WORN_TORSO,m,false,-.10f,.52f); }
     {   MB m;                                                   // tunic skirt below the belt
         std::vector<Ring> rings = { { 0.07f, 0.1f, 0.147f }, { 0.0f, 0.112f, 0.155f }, { -0.07f, 0.125f, 0.165f }, { -0.11f, 0.13f, 0.17f } };
         Loft(m, rings, [&](int i, float) { return i == 3 ? Shade(kTunic, 0.7f) : Shade(kTunic, 0.95f); }, false, false);
-        Make(PM_SKIRT, m); }
+        Make(PM_SKIRT, m); MakeWorn(PM_WORN_SKIRT,m,false,-.11f,.52f); }
     {   MB m;                                                   // head with jaw taper and simple facial features (front = +x)
         GridSurf(m, 14, 16,
             [&](int i, int j) {
@@ -409,6 +511,16 @@ void Renderer::DrawPlayerHD(const Game& g) {
         Matrix spin = Mul(Mul(Tz(0, -0.42f, 0), MatrixRotateZ(-pr * 2 * PI)), Tz(0, 0.38f, 0));
         root = Mul(spin, root);
     }
+    const auto& armor=p.gear[items::SL_ARMOR];
+    const auto& boots=p.gear[items::SL_BOOTS];
+    auto Wear=[&](int basic,int fitted,const items::Item& item,const Matrix& frame) {
+        if (item.Empty() || !wearableTextures[item.ArtTier()].id) { Part(pm[basic],frame,tint); return; }
+        auto& tex=pm[fitted].materials[0].maps[MATERIAL_MAP_DIFFUSE].texture;
+        Texture2D original=tex;
+        tex=wearableTextures[item.ArtTier()];
+        Part(pm[fitted],frame,tint);
+        tex=original;
+    };
     auto P = [&](int id, const Matrix& m, float em = 0) { Part(pm[id], m, tint, em); };
     const float Lt = 0.25f, Ls = 0.24f, Lu = 0.2f, Lf = 0.19f;
     Matrix hips = Mul(Tz(0, hipY, 0), root);
@@ -418,13 +530,13 @@ void Renderer::DrawPlayerHD(const Game& g) {
         Vector3 kneeP = { std::sin(a * DEG2RAD) * Lt, -std::cos(a * DEG2RAD) * Lt, z };
         Vector3 ankle = { kneeP.x + std::sin(s * DEG2RAD) * Ls, kneeP.y - std::cos(s * DEG2RAD) * Ls, z };
         P(PM_THIGH, Mul(Mul(Rz(a), Tz(0, 0, z)), hips));
-        P(PM_SHIN, Mul(Mul(Rz(s), Tz(kneeP.x, kneeP.y, z)), hips));
+        Wear(PM_SHIN, PM_WORN_SHIN, boots, Mul(Mul(Rz(s), Tz(kneeP.x, kneeP.y, z)), hips));
         float footA = rolling ? s : -s * 0.55f + (moving ? 6 * std::sin(ph + l * PI) : 0);
-        P(PM_BOOT, Mul(Mul(Rz(footA), Tz(ankle.x, ankle.y, z)), hips));
+        Wear(PM_BOOT, PM_WORN_BOOT, boots, Mul(Mul(Rz(footA), Tz(ankle.x, ankle.y, z)), hips));
     }
     Matrix torso = Mul(Mul(Mul(MatrixRotateY(twist * DEG2RAD), Rz(-lean)), Tz(0, hipY, 0)), root);
-    P(PM_TORSO, torso);
-    P(PM_SKIRT, Mul(Tz(0, 0, 0), Mul(Rz(-lean * 0.3f), hips)));
+    Wear(PM_TORSO, PM_WORN_TORSO, armor, torso);
+    Wear(PM_SKIRT, PM_WORN_SKIRT, armor, Mul(Tz(0, 0, 0), Mul(Rz(-lean * 0.3f), hips)));
     Matrix head = Mul(Mul(Rz(headTilt + lean * 0.4f), Tz(0.005f, 0.56f, 0)), torso);
     P(PM_HEAD, head);
     if (helmet.Empty()) P(PM_HAIR, head);
@@ -437,6 +549,8 @@ void Renderer::DrawPlayerHD(const Game& g) {
         Vector3 sh = { 0, 0.325f, z };
         Vector3 el = { sh.x + std::sin(a * DEG2RAD) * Lu, sh.y - std::cos(a * DEG2RAD) * Lu, z };
         Vector3 wr = { el.x + std::sin(f * DEG2RAD) * Lf, el.y - std::cos(f * DEG2RAD) * Lf, z };
+        if (!armor.Empty() && armor.ArtTier()==2)
+            P(PM_GOLD_SHOULDER,Mul(MatrixScale(.66f,.66f,.66f),Mul(Mul(Rz(a),Tz(sh.x,sh.y,z)),torso)));
         P(PM_UPPER, Mul(Mul(Rz(a), Tz(sh.x, sh.y, z)), torso));
         P(PM_FORE, Mul(Mul(Rz(f), Tz(el.x, el.y, z)), torso));
         P(PM_HAND, Mul(Mul(Rz(f), Tz(wr.x, wr.y, z)), torso));

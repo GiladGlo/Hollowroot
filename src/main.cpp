@@ -3,6 +3,7 @@
 #include "Game.h"
 #include "Audio.h"
 #include "Render3D.h"
+#include "rlgl.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -14,14 +15,48 @@
 void ApplyWindowIcon(void* handle);
 #endif
 
+// Startup loading screen: drawn between the slow init steps so the window never shows a blank white box.
+static bool gLoadShot = false;                                      // test: --loadshot saves the loading screen as loading.png
+static void LoadingFrame(const char* step, float k) {
+    if (WindowShouldClose()) return;
+    const float sw = (float)GetScreenWidth(), sh = (float)GetScreenHeight(), s = std::min(sw / VW, sh / VH);
+    const float ox = (sw - VW * s) / 2, oy = (sh - VH * s) / 2;
+    BeginDrawing();
+    ClearBackground({ 10, 9, 14, 255 });
+    Camera2D c{}; c.offset = { ox, oy }; c.zoom = s;
+    BeginMode2D(c);
+    DrawRectangleGradientV(0, 0, VW, VH, { 16, 22, 18, 255 }, { 8, 8, 12, 255 });
+    DrawText("HOLLOWROOT", VW / 2 - MeasureText("HOLLOWROOT", 40) / 2, 120, 40, { 255, 230, 160, 255 });
+    const int bw = 240, bx = VW / 2 - bw / 2, by = 190;
+    DrawRectangle(bx, by, bw, 6, { 36, 34, 42, 255 });
+    DrawRectangleGradientH(bx, by, (int)(bw * std::clamp(k, 0.0f, 1.0f)), 6, { 120, 90, 40, 255 }, { 255, 210, 110, 255 });
+    DrawRectangleLines(bx - 1, by - 1, bw + 2, 8, { 120, 96, 60, 255 });
+    DrawText(step, VW / 2 - MeasureText(step, 10) / 2, by + 14, 10, { 170, 166, 160, 255 });
+    EndMode2D();
+    if (gLoadShot && k > 0.7f) {
+        rlDrawRenderBatchActive();
+        Image im = { rlReadScreenPixels(GetRenderWidth(), GetRenderHeight()), GetRenderWidth(), GetRenderHeight(), 1, PIXELFORMAT_UNCOMPRESSED_R8G8B8A8 };
+        ExportImage(im, "loading.png"); UnloadImage(im); gLoadShot = false;
+    }
+    EndDrawing();
+}
+
 static int SelfTest() {
     int fails = 0;
     auto check = [&](bool ok, const char* what) { std::printf("[%s] %s\n", ok ? " OK " : "FAIL", what); if (!ok) ++fails; };
+    check(kinganim::Test(), "Hollow King rig: connected ankles, fixed leg lengths, sword grip and blade floor clearance");
+    { Game kg; check(kg.TestHollowKing(), "Hollow King: phase gates, ward, sentinels, attacks, terrace collapse, victory and checkpoint"); }
     check(rpg::XpToNext(1) == 100, "XP L1->2 = 100");
     { Game rg; check(rg.TestRestart(), "Restart: clears combat and movement state, preserves progression"); }
     { Game lg; check(lg.TestLineOfSight(), "Line of sight: spells and shots don't pass through branches / platforms"); }
     { Game ng; check(ng.TestNewGame(), "New game from the title: level 1, depth 1, no spells / skills / campfire"); }
     { Game pg; check(pg.TestPitDrops(), "Pit: an enemy knocked into a pit dies at the lip and its drops can be picked up"); }
+    { Game sb; check(sb.TestStartBarrier(), "Start: the road carries on to the left, the barrier stops the hero"); }
+    { Game lc; check(lc.TestLavaCross(), "Lava: a spider chasing the hero jumps across a lava flow"); }
+    { Game ll; check(ll.TestLairLedge(), "Lair: the ledge over the golem crumbles under a hero who stays, regrows after the golem dies"); }
+    { Game lq; check(lq.TestLairQuiet(), "Lair: going down to the golem clears other enemies and holds the waves"); }
+    { Game rf; check(rf.TestRangeFalloff(), "Range: arrows weaken past half range (full draw reaches further); goblins walk into range"); }
+    { Game wl; check(wl.TestWizardLevit(), "Wizard: levitates up to a hero on a higher lane; ward soaks spell damage"); }
     { Game ig; check(ig.TestItems(), "Gear + skill tree: rolls, save strings, equip / swap / salvage, tier gates, bonuses"); }
     { Game bg; check(bg.TestBranchDrop(), "Branch: Down hangs below it, Down again drops through"); }
     { Game gg; check(gg.TestGolem(), "Golem: wakes when the hero lands, slams shockwaves, armoured until its core is exposed"); }
@@ -31,6 +66,7 @@ static int SelfTest() {
     { Game sg; check(sg.TestSaveLoad(), "Save game: round-trip progression and reject unsupported versions without changing the run"); }
     { Game bg; check(bg.TestBowTurn(), "Bow: turning while drawing swings the aim round; the arrow flies the new way"); }
     { Game lg; check(lg.TestLedgeGrab(), "Ledge grab: hang while falling past a branch, jump pulls up onto it"); }
+    for (int st = 1; st <= 2; ++st) { Game gs; check(gs.TestGoblinStep(st), TextFormat("Archer goblin hops up a %d-tile step toward a hero on higher ground", st)); }
     check(rpg::XpToNext(10) == 3981, "XP L10->11 = 3981");
     check(rpg::XpToNext(30) == 23088, "XP L30->31 = 23088");
     check(rpg::Threat(1, 1) == 1 && rpg::Threat(6, 18) == 6 && rpg::Threat(12, 40) == 14, "Threat table");
@@ -89,6 +125,11 @@ static void GpuLog(int level, const char* text, va_list args) {
 }
 
 int main(int argc, char** argv) {
+    bool kingDemo=false;
+    for(int i=1;i<argc;++i) {
+        if(!std::strcmp(argv[i],"--king-demo-test")) { Game g; return g.TestKingDemo()?0:1; }
+        if(!std::strcmp(argv[i],"--king-demo")) kingDemo=true;
+    }
     bool shot = false;
     int shotFrame = 150, startDepth = 1;
     bool cavesStart = false;
@@ -96,6 +137,7 @@ int main(int argc, char** argv) {
     int platK = -1, climbK = -1;
     int bowShots = 0, seqStart = 0, seqStep = 0, seqN = 0, seqFrame = 0;
     int perfFrames = 0, castK = -1, castLead = -1;
+    bool levelHash = false;
     bool panelShot = false; int holdBow = -1;
     bool spells = false;
     for (int i = 1; i < argc; ++i) if (std::strcmp(argv[i], "--spells") == 0) spells = true;   // start with all spells learned
@@ -141,26 +183,35 @@ int main(int argc, char** argv) {
     for (int i = 1; i < argc; ++i) if (std::strcmp(argv[i], "--fullscreen") == 0) fullscreen = true;
     bool noVsync = false; int winW = 1280, winH = 720;
     for (int i = 1; i < argc; ++i) {
+        if (std::strcmp(argv[i], "--levelhash") == 0) levelHash = true;   // hash level geometry per Build
         if (std::strcmp(argv[i], "--novsync") == 0) noVsync = true;                     // uncapped fps (benchmarking)
         if (std::strcmp(argv[i], "--res") == 0 && i + 2 < argc) { winW = std::max(1,std::atoi(argv[i + 1])); winH = std::max(1,std::atoi(argv[i + 2])); customSize=true; }
     }
     SetConfigFlags(FLAG_WINDOW_RESIZABLE | (noVsync ? 0 : FLAG_VSYNC_HINT) | FLAG_MSAA_4X_HINT);
     InitWindow(winW, winH, "Hollowroot");
     SetExitKey(KEY_NULL);
+    for (int i = 1; i < argc; ++i) if (std::strcmp(argv[i], "--loadshot") == 0) gLoadShot = true;
+    LoadingFrame("Waking the forest...", 0.05f);
 #ifdef _WIN32
     ApplyWindowIcon(GetWindowHandle());
 #endif
     SetTargetFPS(noVsync ? 0 : 144);
 
+    for (int i = 1; i < argc; ++i) if (std::strcmp(argv[i], "--listmodes") == 0) { void DumpVideoModes(); DumpVideoModes(); CloseWindow(); return 0; }   // test: monitor video modes -> modes.txt
     Game game;
     for (int i = 1; i + 1 < argc; ++i) if (std::strcmp(argv[i], "--seed") == 0) game.fixedSeed = (uint32_t)std::atoi(argv[i + 1]);
     game.Init();
     game.LoadSettings();
     if (argc > 1 && !fullscreen) {                                   // debugging / testing: always a 1280x720 window (or --res), ignoring the saved display mode
         game.debugDisplay = true; game.userDisplayMode = game.displayMode; game.userWinW = game.windowWidth; game.userWinH = game.windowHeight;
+        game.userFullW = game.fullWidth; game.userFullH = game.fullHeight;
         game.displayMode = DisplayMode::Windowed; game.windowWidth = winW; game.windowHeight = winH;
         game.ApplyDisplay(DisplayMode::Windowed);
         SetWindowSize(winW, winH);
+        for (int i = 1; i + 3 < argc; ++i) if (std::strcmp(argv[i], "--display") == 0) {   // test: --display 1|2 W H  (1 fullscreen, 2 borderless) at game resolution W x H
+            game.forceDisplay = true; game.fullWidth = std::atoi(argv[i + 2]); game.fullHeight = std::atoi(argv[i + 3]);
+            game.ApplyDisplay(std::atoi(argv[i + 1]) == 1 ? DisplayMode::Fullscreen : DisplayMode::Borderless);
+        }
     }
     else {
         if(customSize) { game.windowWidth=winW; game.windowHeight=winH; }
@@ -169,8 +220,11 @@ int main(int argc, char** argv) {
     }
     game.allSpells = spells;
     Renderer renderer;
+    if (levelHash) renderer.levelHashPath = "levelhash.txt";
     Audio audio;
+    LoadingFrame("Growing trees and carving stone...", 0.25f);
     renderer.Init();
+    LoadingFrame("Tuning the sounds...", 0.75f);
     for (int i = 1; i < argc; ++i) if (std::strcmp(argv[i], "--creature-closeup") == 0) renderer.creatureCloseup = true;
     for(int i=1;i<argc;++i)if(std::strcmp(argv[i],"--cypress-closeup")==0)renderer.cypressCloseup=true;
     for(int i=1;i<argc;++i)if(std::strcmp(argv[i],"--guardian-turn-preview")==0){renderer.guardianTurnPreview=true;renderer.creatureCloseup=true;}
@@ -178,8 +232,24 @@ int main(int argc, char** argv) {
     for(int i=1;i<argc;++i)if(std::strcmp(argv[i],"--golem-check")==0){bool ok=renderer.CheckGolemModels();renderer.Unload();CloseWindow();return ok?0:1;}
     for(int i=1;i<argc;++i)if(std::strcmp(argv[i],"--hawk-check")==0){bool ok=renderer.CheckHawkModels();renderer.Unload();CloseWindow();return ok?0:1;}
     audio.Init();
+    LoadingFrame("Building the path...", 0.9f);
+    renderer.Warm(game);
     for (int i = 1; i < argc; ++i) if (std::strcmp(argv[i], "--nort") == 0) renderer.rtFx = false;   // ray-traced-style effects off
+    extern bool gWizLevitShot;
+    for(int i=1;i+1<argc;++i) if(!std::strcmp(argv[i],"--wizard-check") && std::atoi(argv[i+1])==2) gWizLevitShot=true;
     for (int i = 1; i + 1 < argc; ++i) if (std::strcmp(argv[i], "--heroyaw") == 0) renderer.heroYawOff = (float)std::atof(argv[i + 1]);   // debug: hero model yaw offset
+    for(int i=1;i+1<argc;++i) if(!std::strcmp(argv[i],"--wizard-check")) {
+        int result=renderer.CheckWizard(game,startDepth,std::atoi(argv[i+1])!=0);
+        renderer.Unload(); audio.Unload(); CloseWindow(); return result;
+    }
+    for(int i=1;i<argc;++i) if(!std::strcmp(argv[i],"--pursuit-check")){
+        int result=renderer.CheckPursuit(game,startDepth);
+        renderer.Unload(); audio.Unload(); CloseWindow(); return result;
+    }
+    for(int i=1;i<argc;++i) if(!std::strcmp(argv[i],"--gear-layout-check")){
+        int result=renderer.CheckGearLayout(game);
+        renderer.Unload(); audio.Unload(); CloseWindow(); return result;
+    }
     if (bake) { renderer.BakePoseRefs(game, "assets/pose_refs"); renderer.Unload(); CloseWindow(); return 0; }
     game.bot = botMode;
     if (perfFrames > 0) botMode = true;
@@ -187,6 +257,7 @@ int main(int argc, char** argv) {
     game.bot = botMode;
     if (shot || botMode || seqStep > 0) game.DebugStartAtWave(startDepth);
     if (cavesStart) game.DebugJumpRegion();
+    for(int i=1;i+1<argc;++i) if(!std::strcmp(argv[i],"--king")) game.DebugKing(std::atoi(argv[i+1]));
     if (platK >= 0) game.DebugWarpToPlatform(platK);
     if (climbK >= 0) game.DebugWarpToClimb(climbK);
     for (int i = 1; i < argc; ++i) if (std::strcmp(argv[i], "--hang") == 0) game.DebugHang();
@@ -216,6 +287,10 @@ int main(int argc, char** argv) {
     for (int i = 1; i + 1 < argc; ++i) if (std::strcmp(argv[i], "--pit") == 0) game.DebugPit(std::atoi(argv[i + 1]));     // stand at the lip of the k-th pit
     for (int i = 1; i + 1 < argc; ++i) if (std::strcmp(argv[i], "--step") == 0) game.DebugStep(std::atoi(argv[i + 1]));   // stand next to the k-th 2+ row drop
     for(int i=1;i+1<argc;++i)if(std::strcmp(argv[i],"--bridge-center")==0)renderer.DebugBridgeCenter(game,std::atoi(argv[i+1]));
+    if(kingDemo) game.BeginKingDemo();
+    float demoEnd=0;
+    int demoPhase=0;
+    bool demoWard=false;
     double perfStart = 0, worst = 0;
     std::string spikes;
     int frame = 0;
@@ -238,6 +313,21 @@ int main(int argc, char** argv) {
             game.ChangeDisplayMode(game.displayMode==DisplayMode::Windowed ? DisplayMode::Borderless : DisplayMode::Windowed);
         float dt = std::min(GetFrameTime(), 1.0f / 30.0f);
         game.Update(dt);
+        if(kingDemo) {
+            if(demoPhase!=game.throne.phase || demoWard!=game.throne.ward) {
+                demoPhase=game.throne.phase;demoWard=game.throne.ward;
+                if(FILE* f=std::fopen("king_demo_live.txt",demoPhase==1?"w":"a")) {
+                    std::fprintf(f,"%.1fs phase %d, ward %d\n",game.throne.clock,demoPhase,demoWard);std::fclose(f);
+                }
+            }
+            if(game.throne.won || game.HeroDead()) {
+                if(demoEnd==0) if(FILE* f=std::fopen("king_demo_live.txt","a")) {
+                    std::fprintf(f,"%s\n",game.throne.won?"VICTORY":"DEFEAT");std::fclose(f);
+                }
+                demoEnd+=dt;
+                if(demoEnd>8) {game.BeginKingDemo();demoEnd=0;demoPhase=0;}
+            }
+        }
         audio.Update(game, dt);
         if (shot && castK >= 0 && frame + (castLead >= 0 ? castLead : castK == 0 ? 14 : castK == 3 ? 10 : castK == 4 ? 26 : 4) == shotFrame) {
             if (castK == 5) game.DebugBoom(); else game.DebugCast(castK == 4 ? 0 : castK);   // 4 = firebolt, captured later (impact)

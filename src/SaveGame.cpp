@@ -17,8 +17,10 @@
 
 namespace {
 Vector2 VMouse() {                                           // mouse in virtual HUD coordinates
-    float sw = (float)GetScreenWidth(), sh = (float)GetScreenHeight(), s = std::min(sw / VW, sh / VH);
-    Vector2 m = GetMousePosition();
+    const bool view = gViewRect.width > 0;                         // the picture may be a centred / stretched part of the screen
+    const float ox = view ? gViewRect.x : 0, oy = view ? gViewRect.y : 0;
+    float sw = view ? gViewRect.width : (float)GetScreenWidth(), sh = view ? gViewRect.height : (float)GetScreenHeight(), s = std::min(sw / VW, sh / VH);
+    Vector2 m = GetMousePosition(); m.x -= ox; m.y -= oy;
     return { (m.x - (sw - VW * s) / 2) / s, (m.y - (sh - VH * s) / 2) / s };
 }
 constexpr int SAVE_VERSION = 1;
@@ -36,6 +38,7 @@ void Game::PlaceCampfire() {
 
 bool Game::NearCampfire() const {
     const float cx = pl.box.x + pl.box.w / 2;
+    if (lvl.throneTerrace && throne.active) return false;
     return std::fabs(cx - campfire.x) < 46 && std::fabs(pl.box.y + pl.box.h - campfire.y) < 24 && pl.onGround;
 }
 
@@ -71,6 +74,7 @@ bool Game::SaveSlot(int s) {
       << "level=" << pl.level << "\n" << "xp=" << pl.xp << "\n" << "attrPoints=" << pl.attrPoints << "\n" << "skillPoints=" << pl.skillPoints << "\n"
       << "str=" << pl.st.str << "\n" << "dex=" << pl.st.dex << "\n" << "int=" << pl.st.intl << "\n" << "vit=" << pl.st.vit << "\n" << "agi=" << pl.st.agi << "\n";
     for (int i = 0; i < NSPELL; ++i) f << "spell" << i << "=" << pl.spellRank[i] << "\n";
+    f << "throne=" << (lvl.throneTerrace?1:0) << "\n";
     f << "rest=" << restDepth << "\n";
     f << "blade=" << pl.swordTier << "\nwrank=" << pl.weaponRank << "\nshards=" << pl.emberShards << "\nfarrows=" << pl.fireArrows << "\nfcap=" << pl.fireArrowCap << "\n";
     f << "keys=";
@@ -92,6 +96,7 @@ bool Game::LoadSlot(int s) {
     if (!f) return false;
     std::string line;
     int ver = 0, d = 1, savedKills = 0, rest = 0;
+    bool terrace=false;
     uint32_t seed = 1;
     Player np;                                                   // fresh hero, then apply the saved progression
     while (std::getline(f, line)) {
@@ -112,6 +117,7 @@ bool Game::LoadSlot(int s) {
         else if (k == "int") np.st.intl = (int)v;
         else if (k == "vit") np.st.vit = (int)v;
         else if (k == "agi") np.st.agi = (int)v;
+        else if (k == "throne") terrace=v==1;
         else if (k == "rest") rest = std::max(0, (int)v);
         else if (k == "blade") np.swordTier = std::clamp((int)v, 0, 1);
         else if (k == "wrank") np.weaponRank = std::clamp((int)v, 0, 3);
@@ -136,7 +142,9 @@ bool Game::LoadSlot(int s) {
     RecalcBonus();
     pl.hp = pl.st.MaxHp(); pl.mana = pl.st.MaxMana(); pl.stamina = pl.st.MaxStamina();
     runSeed = seed; lostXp = 0; msgT = 0; restDepth = std::min(rest, d);
+    throne={};
     EnterDepth(d);
+    if (terrace && d==9) EnterThroneTerrace();
     state = State::Playing;
     Notice(TextFormat("Loaded slot %d", s + 1), { 255, 200, 120, 255 });
     return true;
@@ -216,8 +224,10 @@ void Game::DrawSlots() {
         else if (sel && slotSaving && slotConfirm == i)
             DrawText("Overwrite? Press again", (int)(r.x + r.width) - MeasureText("Overwrite? Press again", 10) - 10, (int)r.y + 22, 10, { 255, 140, 90, 255 });
     }
-    const char* help = slotSaving ? "UP/DOWN or 1-3 choose    ENTER / F save    X delete    ESC back" : "UP/DOWN or 1-3 choose    ENTER load    X delete    ESC back";
-    DrawText(help, VW / 2 - MeasureText(help, 10) / 2, 318, 10, mute);
+    const char* help1 = slotSaving ? "UP/DOWN or 1-3 choose      ENTER / F save" : "UP/DOWN or 1-3 choose      ENTER load";   // two lines: fits inside the panel
+    const char* help2 = "X delete      ESC back";
+    DrawText(help1, VW / 2 - MeasureText(help1, 10) / 2, 306, 10, mute);
+    DrawText(help2, VW / 2 - MeasureText(help2, 10) / 2, 320, 10, mute);
 }
 
 bool Game::TestSaveLoad() {                                       // self-test: save a modified hero to a scratch slot, reload it
@@ -339,7 +349,7 @@ bool Game::TestBranchDrop() {                                      // self-test:
 // ---- the fallen adventurer: placed in the lowest walkable spot of the depth (a dip, the bottom of a slope), away from
 //      the start, the exit, pits and climbing trees, half hidden in the undergrowth
 void Game::PlaceRemains() {
-    remainsOk = false; remainsFound = false;
+    remainsOk = false; remainsFound = false; releaseT = -1;
     const float T = (float)world::TILE;
     int best = -1, bestRow = -1;
     rpg::Rng r(runSeed * 31u + (uint32_t)depth * 977u);
@@ -370,6 +380,9 @@ void Game::SearchRemains() {
     remainsFound = true;
     const world::Vec at = { remains.x, remains.y - 14 };
     SfxUi("coins", 0.8f); SfxUi("ui_open", 0.5f);
+    releaseT = 0;                                                  // the soul is released (scene: R3DSoul.cpp)
+    Sfx("soul_chime", remains, 0.9f);
+    if (!Blessed()) blessDepth = depth;                            // shown once the soul is gone (Update)
     const int xp = 50 + 35 * depth;
     for (int k = 0; k < 6; ++k) { Orb o; o.pos = at; o.vel = { rng.Float(-130, 130), rng.Float(-300, -160) }; o.xp = xp / 6; orbs.push_back(o); }
     // one keepsake: a spell scroll (new spell, or a rank the hero's level allows), else an attribute point, else restoration
@@ -424,7 +437,7 @@ void Game::LoadSettings() {
 
 void Game::SaveSettings() {
     std::ofstream f(std::string(GetApplicationDirectory()) + "settings.cfg", std::ios::trunc);
-    f << "master=" << vol[0] << "\nmusic=" << vol[1] << "\neffects=" << vol[2] << "\nambience=" << vol[3] << "\nmuted=" << (muted ? 1 : 0) << "\nquality=" << gfxQuality << "\ndisplayMode=" << (int)(debugDisplay ? userDisplayMode : displayMode) << "\nwindowSize=" << (debugDisplay ? userWinW : windowWidth) << "x" << (debugDisplay ? userWinH : windowHeight) << "\nfullscreenSize=" << fullWidth << "x" << fullHeight << "\nunlockBlade=" << (unlockBlade ? 1 : 0) << "\nunlockFire=" << (unlockFire ? 1 : 0) << "\ncodex=" << (int)codex << "\nbind=" << ctl::Serialize() << "\n";
+    f << "master=" << vol[0] << "\nmusic=" << vol[1] << "\neffects=" << vol[2] << "\nambience=" << vol[3] << "\nmuted=" << (muted ? 1 : 0) << "\nquality=" << gfxQuality << "\ndisplayMode=" << (int)(debugDisplay ? userDisplayMode : displayMode) << "\nwindowSize=" << (debugDisplay ? userWinW : windowWidth) << "x" << (debugDisplay ? userWinH : windowHeight) << "\nfullscreenSize=" << (debugDisplay ? userFullW : fullWidth) << "x" << (debugDisplay ? userFullH : fullHeight) << "\nunlockBlade=" << (unlockBlade ? 1 : 0) << "\nunlockFire=" << (unlockFire ? 1 : 0) << "\ncodex=" << (int)codex << "\nbind=" << ctl::Serialize() << "\n";
 }
 
 namespace { Rectangle VolBar(int i, float y) { return { VW / 2.0f - 10, y + 16.0f + i * 15, 120, 9 }; } }
@@ -512,10 +525,12 @@ void Game::DrawVolumeMenu(float y) {
     const char* modes[]={"Windowed","Fullscreen","Borderless"};
     for(int i=5;i<=6;++i) {
         const Rectangle r=VolBar(i,y);
-        const bool desktop=i==6 && displayMode==DisplayMode::Borderless;
+        const bool desktop=false;
         const Color ink=i==volSel ? Color{255,230,160,255} : LIGHTGRAY;
         const char* label=i==5 ? "Window mode" : "Resolution";
-        const char* value=i==5 ? modes[(int)displayMode] : TextFormat("%d x %d",GetScreenWidth(),GetScreenHeight());
+        const bool full=displayMode!=DisplayMode::Windowed;
+        const int rw=full && fullWidth>0 ? std::min(fullWidth,GetScreenWidth()) : GetScreenWidth(), rh=full && fullHeight>0 ? std::min(fullHeight,GetScreenHeight()) : GetScreenHeight();
+        const char* value=i==5 ? modes[(int)displayMode] : TextFormat("%d x %d%s",rw,rh,full && rw==GetScreenWidth() && rh==GetScreenHeight() ? "  (native)" : "");
         DrawText(label,(int)r.x-12-MeasureText(label,10),(int)r.y-1,10,ink);
         DrawRectangleRec({r.x,r.y-2,r.width,r.height+4},{40,40,50,220});
         DrawText(value,(int)(r.x+(r.width-MeasureText(value,10))/2),(int)r.y-1,10,ink);

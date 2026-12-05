@@ -41,7 +41,7 @@ const char* LEGEND_POWER[NLEGEND] = {
     "Sword hits heal 5% of the damage and make enemies bleed",
     "Arrows pierce through every enemy",
     "Spells cost 25% less mana",
-    "+50% armor. You can't be knocked back",
+    "+50% base armor. You can't be knocked back",
     "Sword hits and arrows set enemies alight",
     "Rolls cost no stamina",
     "Kills restore 4% health and 4 mana",

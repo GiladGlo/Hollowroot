@@ -401,7 +401,7 @@ void Renderer::DrawCaveAtmos(const Game& g) {
     }
     for (const auto& s : caveShafts) {
         if (std::fabs(s.p.x - cx) > 26) continue;
-        const float len = s.top - s.p.y, pulse = 0.85f + 0.15f * std::sin(t * 0.7f + s.ph);
+        const float pulse = 0.85f + 0.15f * std::sin(t * 0.7f + s.ph);
         const Vector3 topC = { s.p.x + 0.7f, s.top, s.p.z - 0.3f };     // a slight slant
         rlSetTexture(rlGetTextureIdDefault());
         rlBegin(RL_QUADS);

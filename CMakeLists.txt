@@ -30,6 +30,7 @@ add_executable(Hollowroot ${HR_SRC})
 target_link_libraries(Hollowroot PRIVATE raylib)
 if(MSVC)
     target_compile_options(Hollowroot PRIVATE /W4 /permissive-)
+    target_compile_definitions(Hollowroot PRIVATE _CRT_SECURE_NO_WARNINGS)
     # Release build runs without a console window; selftest still prints via a Debug build
     set_target_properties(Hollowroot PROPERTIES LINK_FLAGS_RELEASE "/SUBSYSTEM:WINDOWS /ENTRY:mainCRTStartup")
 else()

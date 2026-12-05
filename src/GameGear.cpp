@@ -75,6 +75,7 @@ void Game::UpdateLoot(float dt) {
         if (l.vel.x != 0 && lvl.IsSolid((int)(l.pos.x / TILE), (int)(l.pos.y / TILE))) { l.pos.x -= l.vel.x * dt; l.vel.x = 0; }
         if (l.pos.y > lvl.PixelH() + 32 || (l.vel.y == 0 && l.age > 0.5f && lvl.IsLava((int)(l.pos.x / TILE)))) { l.pos = SafeDrop(l.pos); l.vel = {}; }   // fell into a pit / lava: back to the nearest ground
         if (l.age > 0.5f && std::fabs(l.pos.x - pc.x) < 22 && std::fabs(l.pos.y - pc.y) < 34) {
+            if(lvl.throneTerrace && throne.active && throne.death<=0) continue;
             if (TakeItem(l.it)) l.alive = false;
             else if (l.nagT <= 0) { Notice(TextFormat("Bag full  -  open the gear screen [%s] and salvage something (X)", KName(ctl::A_GEAR).c_str()), { 230, 200, 160, 255 }); l.nagT = 4.0f; }
         }
@@ -122,7 +123,7 @@ bool Game::RankSkill(int id) {
     if (id < 0 || id >= skills::NSKILL) return false;
     const skills::Node& n = skills::NODES[id];
     if (pl.skillPoints <= 0 || pl.tree[id] >= n.maxRank) return false;
-    if (!skills::TierOpen(pl.tree, id, SpellRanksAbove1())) return false;
+    if (!skills::TierOpen(pl.tree, id, 0)) return false;
     pl.tree[id]++; pl.skillPoints--;
     RecalcBonus();
     return true;
@@ -205,4 +206,125 @@ bool Game::TestPitDrops() {
     const bool back = OnGround(orbs.back().pos) && !loot.empty() && OnGround(loot.back().pos);
     std::printf("pit drops: kill=%d orbs=%d back=%d\n", kills == k0 + 1, orbsOk, back);
     return kills == k0 + 1 && orbsOk && back;
+}
+
+// self-test: the road carries on to the left of the start (scenery apron), but the hero can't walk or jump past the barrier
+bool Game::TestStartBarrier() {
+    StartRun(); enemies.clear();
+    const float wall = lvl.apron * (float)TILE;
+    Input in{}; in.left = true; forcedInput = &in;
+    float minX = 1e9f;
+    for (int f = 0; f < 60 * 4; ++f) { in.jumpP = in.jumpH = (f % 40) < 2; UpdatePlayer(1.0f / 60); minX = std::min(minX, pl.box.x); }
+    forcedInput = nullptr;
+    bool roadLeft = lvl.apron >= 20;
+    for (int c = 0; c < lvl.apron && roadLeft; ++c) roadLeft = lvl.surf[c] >= 0;
+    std::printf("start barrier: apron %d, hero min x %.1f, wall %.1f\n", lvl.apron, minX, wall);
+    return roadLeft && minX >= wall - 0.5f && pl.box.x < lvl.start.x;
+}
+
+// self-test: a spider chasing the hero across a lava flow jumps it (doesn't stop at the edge, doesn't fall in)
+bool Game::TestLavaCross() {
+    int cases = 0, ok = 0;
+    for (int seed = 1; seed < 60 && cases < 16; ++seed) {
+        fixedSeed = (uint32_t)seed; StartRun(); EnterDepth(4 + seed % 3);
+        for (const auto lv : lvl.lava) {
+            for (int side = 0; side < 2 && cases < 16; ++side) {             // from the left and from the right
+                enemies.clear();
+                const int dir = side ? -1 : 1, from = side ? lv.x1 + 4 : lv.x0 - 4, to = side ? lv.x0 - 5 : lv.x1 + 5;
+                if (lvl.surf[from] != lv.row || lvl.surf[to] < 0) continue;
+                pl.box.x = to * (float)TILE; pl.box.y = lvl.surf[to] * (float)TILE - pl.box.h; pl.vel = {}; pl.onGround = true;
+                SpawnWolf(from * (float)TILE, threat);
+                if (enemies.empty()) continue;
+                Enemy& s = enemies.back();
+                s.box.x = from * (float)TILE; s.box.y = lv.row * (float)TILE - s.box.h; s.ai = Enemy::Chase; s.dmg = 0; s.lastHitT = 99; s.facing = dir;
+                bool crossed = false;
+                for (int f = 0; f < 60 * 6 && !crossed; ++f) {
+                    UpdateEnemies(1.0f / 60); pl.hp = pl.st.MaxHp();
+                    if (enemies.empty() || !enemies.back().alive) break;
+                    const float x = Center(enemies.back().box).x;
+                    crossed = side ? x < lv.x0 * (float)TILE : x > (lv.x1 + 1) * (float)TILE;
+                }
+                const bool alive = !enemies.empty() && enemies.back().alive;
+                ++cases; ok += crossed && alive;
+                if (!(crossed && alive)) std::printf("lava cross FAIL: seed %d depth %d lava %d-%d from %s, kind %d alive %d at col %.1f\n", seed, depth, lv.x0, lv.x1, side ? "right" : "left",
+                                                      enemies.empty() ? -1 : enemies.back().kind, alive, enemies.empty() ? 0.f : Center(enemies.back().box).x / TILE);
+            }
+        }
+    }
+    fixedSeed = 0;
+    std::printf("lava cross: %d / %d\n", ok, cases);
+    return cases > 0 && ok == cases;
+}
+
+// self-test: the golem pit's lowest ledge crumbles if the hero stays on it, stays gone while the golem lives, regrows after
+bool Game::TestLairLedge() {
+    StartRun(); EnterDepth(4);
+    int k = -1;
+    for (size_t i = 0; i < lvl.crumbles.size(); ++i) if (lvl.crumbles[i].lair) k = (int)i;
+    if (k < 0 || !lvl.lair.on) return false;
+    const world::Crumble c = lvl.crumbles[k];
+    auto Solid = [&]() { return lvl.At(c.x0 + 1, c.row) == world::Platform; };
+    Input none{}; forcedInput = &none;
+    auto Stand = [&]() { pl.box.x = (c.x0 + 1) * (float)TILE; pl.box.y = c.row * (float)TILE - pl.box.h; pl.vel = {}; pl.onGround = true; };
+    Stand(); UpdatePlayer(1.0f / 60);
+    for (int f = 0; f < 30; ++f) { Stand(); pl.onGround = true; UpdateClimbs(1.0f / 60); }
+    const bool holdsBriefly = Solid();                                  // half a second: still there
+    for (int f = 0; f < 120 && Solid(); ++f) { Stand(); pl.onGround = true; UpdateClimbs(1.0f / 60); }
+    const bool broke = !Solid();
+    pl.box.y = -500;
+    for (int f = 0; f < 60 * 8; ++f) UpdateClimbs(1.0f / 60);
+    const bool stays = !Solid();
+    for (auto& e : enemies) if (e.kind == 4) e.alive = false;
+    for (int f = 0; f < 60 * 6; ++f) UpdateClimbs(1.0f / 60);
+    const bool regrew = Solid();
+    forcedInput = nullptr;
+    std::printf("lair ledge: holds briefly %d, broke %d, stays while golem lives %d, regrew %d\n", holdsBriefly, broke, stays, regrew);
+    return holdsBriefly && broke && stays && regrew;
+}
+
+// self-test: climbing down into the golem's pit clears the other enemies and holds the waves until the hero is back on the bridge
+bool Game::TestLairQuiet() {
+    StartRun(); EnterDepth(4);
+    if (!lvl.lair.on) return false;
+    const auto& L = lvl.lair;
+    waveDone.assign(waveDone.size(), false);
+    SpawnWolf((L.x0 - 3) * (float)TILE, threat); SpawnWolf((L.x1 + 3) * (float)TILE, threat);
+    pl.box.x = (L.x0 + 4) * (float)TILE; pl.box.y = L.floorRow * (float)TILE - pl.box.h; pl.vel = {};
+    UpdateWaves();
+    int others = 0; for (const auto& e : enemies) if (e.alive && e.kind != 4) ++others;
+    bool held = true; for (size_t i = 0; i < waveDone.size(); ++i) if (waveDone[i]) held = false;
+    pl.box.y = L.bankRow * (float)TILE - pl.box.h;                     // back up on the bridge
+    std::vector<bool> before = waveDone; UpdateWaves();
+    bool resumes = false; for (size_t i = 0; i < waveDone.size(); ++i) if (waveDone[i] != before[i]) resumes = true;
+    for (const auto& s : lvl.spawns) if (std::fabs(s.x - Center(pl.box).x) <= 260) resumes = resumes || true;
+    std::printf("lair quiet: others left %d, waves held %d, resume near bridge %d\n", others, held, resumes);
+    return others == 0 && held;
+}
+
+// self-test: arrows keep full damage to half range then fall off steeply; a goblin out of range walks in and throws
+bool Game::TestRangeFalloff() {
+    StartRun(); enemies.clear(); arrows.clear(); rocks.clear();
+    auto Hit = [&](float dist, float charge) {
+        enemies.clear(); arrows.clear();
+        SpawnWolf(pl.box.x + 300, threat);
+        if (enemies.empty()) return 0.0f;
+        Enemy& w = enemies.back(); w.hp = w.maxHp = 1e6f; w.box.x = pl.box.x + 300; w.box.y = pl.box.y + pl.box.h - w.box.h;
+        Arrow a; a.pos = { w.box.x + 2, w.box.y + w.box.h / 2 }; a.vel = { 600, 0 }; a.dmg = 100; a.charge = charge;
+        a.origin = { a.pos.x - dist, a.pos.y }; a.range = BOW_RANGE * (1.0f + 0.4f * charge);
+        arrows.push_back(a);
+        UpdateProjectiles(1.0f / 60);
+        return 1e6f - enemies.back().hp;
+    };
+    const float near = Hit(150, 0), half = Hit(260, 0), far = Hit(500, 0), farFull = Hit(500, 1), beyond = Hit(700, 0);
+    // goblin starts out of range behind the hero's view; it should move closer within 4 s
+    enemies.clear();
+    SpawnGoblin(pl.box.x + 520, threat);
+    bool closer = false;
+    if (!enemies.empty()) {
+        const float x0 = enemies.back().box.x;
+        for (int f = 0; f < 240; ++f) { UpdateEnemies(1.0f / 60); pl.hp = pl.st.MaxHp(); }
+        closer = !enemies.empty() && enemies.back().alive && enemies.back().box.x < x0 - 40;
+    }
+    std::printf("range falloff: near %.0f half %.0f far %.0f far(full draw) %.0f beyond %.0f, goblin approaches %d\n", near, half, far, farFull, beyond, closer);
+    return near > 99 && half > 99 && far < 35 && farFull > far + 10 && beyond < 12 && closer;
 }

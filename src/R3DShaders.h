@@ -3,6 +3,45 @@
 namespace {
 // ------------------------------------------------------------------ shaders (embedded, GLSL 330)
 
+// Stationary start cliffs share the ground atlas. Evaluate scene lighting at the mesh
+// vertices and reuse the baked joint shading; the pixel pass only resolves stone detail.
+const char* CLIFF_VS=R"(#version 330
+in vec3 vertexPosition; in vec3 vertexNormal; in vec2 vertexTexCoord; in vec4 vertexColor;
+uniform mat4 mvp;
+uniform vec3 sunDir,sunColor,skyAmb,groundAmb,viewPos;
+uniform float fogNear,fogFar;
+uniform int numLights; uniform vec4 lightPos[16],lightCol[16];
+out vec3 colour; out vec2 uv; out float haze;
+void main(){
+    vec3 n=normalize(vertexNormal);
+    vec3 illumination=mix(groundAmb,skyAmb,n.y*.5+.5)+sunColor*max(0.,dot(n,-sunDir));
+    for(int i=0;i<numLights;++i){
+        vec3 delta=lightPos[i].xyz-vertexPosition;
+        float distanceToLight=length(delta);
+        float strength=max(0.,1.-distanceToLight/lightPos[i].w);
+        illumination+=lightCol[i].rgb*lightCol[i].a*strength*strength*
+            (.22+.78*max(0.,dot(n,delta/max(distanceToLight,.001))));
+    }
+    colour=1.-exp(-vertexColor.rgb*illumination*1.19);
+    haze=clamp((length(viewPos-vertexPosition)-fogNear)/(fogFar-fogNear),0.,1.);
+    uv=vertexTexCoord;
+    gl_Position=mvp*vec4(vertexPosition,1.);
+})";
+const char* CLIFF_FS=R"(#version 330
+in vec3 colour; in vec2 uv; in float haze;
+uniform sampler2D texture0,stoneAtlas; uniform vec3 fogColor;
+out vec4 finalColor;
+float stone(vec2 p) {
+    return textureGrad(stoneAtlas,vec2(.004,.504)+.492*fract(p),
+                       dFdx(p)*.492,dFdy(p)*.492).r;
+}
+void main(){
+    float grain=texture(texture0,uv*2.8).r;
+    float bedding=stone(uv*1.8);
+    float exposure=clamp((grain-.65)*2.8+.56+.26*bedding,.36,1.09);
+    finalColor=vec4(mix(colour*exposure,fogColor,haze),1.);
+})";
+
 const char* LIT_VS = R"(#version 330
 in vec3 vertexPosition;
 in vec4 vertexTangent;
@@ -57,6 +96,7 @@ uniform float surfaceWater;
 uniform float enemyFill;
 uniform float mineralGlow;
 uniform float surfaceDetail; uniform float surfaceFur; uniform sampler2D texture2;
+uniform float surfaceMetal; // opt-in hard-metal response; reset after the king armour pass
 out vec4 finalColor;
 float Shadow(vec3 n) {
     vec4 lp = lightVP * vec4(fragPos, 1.0);
@@ -97,7 +137,7 @@ void main() {
         vec4 x = texture(texture2, materialPos.yz * 0.8), y = texture(texture2, materialPos.xz * 0.8), z = texture(texture2, materialPos.xy * 0.8);
         vec2 nx = (x.xy * 2.0 - 1.0), ny = (y.xy * 2.0 - 1.0), nz = (z.xy * 2.0 - 1.0);
         vec3 grain = vec3(0, nx.x, nx.y) * blendWeights.x + vec3(ny.x, 0, ny.y) * blendWeights.y + vec3(nz.x, nz.y, 0) * blendWeights.z;
-        n = normalize(n + grain * 0.65);
+        n = normalize(n + grain * mix(0.65, 0.12, surfaceMetal));
         roughness = dot(vec3(x.a, y.a, z.a), blendWeights);
     } else if (surfaceDetail > 0.0) {
         vec4 detail = texture(texture2, fragTexCoord);
@@ -109,6 +149,8 @@ void main() {
         n = normalize(mat3(t * inv, b * inv, n) * (detail.rgb * 2.0 - 1.0));
         roughness = detail.a;
     }
+    // Negative detail selects clean polished blade facets, without disturbing armour roughness.
+    if(surfaceDetail < -0.5) roughness = 0.24;
     float ndl = max(dot(n, -sunDir), 0.0);
     float sh = ndl > 0.0 ? Shadow(n) : 0.0;
     vec3 light = mix(groundAmb, skyAmb, n.y * 0.5 + 0.5) + sunColor * ndl * sh;
@@ -123,6 +165,18 @@ void main() {
     vec3 v = normalize(viewPos - fragPos);
     float rim = pow(1.0 - max(dot(n, v), 0.0), 3.0);
     vec3 col = base * light + rim * sunColor * 0.18 * (0.4 + 0.6 * sh);
+    vec3 metalF0 = mix(clamp(base * 0.85 + vec3(0.10), vec3(0.12), vec3(0.88)), vec3(0.86, 0.57, 0.28), 0.45);
+    if (surfaceMetal > 0.0) {
+        // Conductors reflect the storm and adjacent light sources rather than returning chalky diffuse light.
+        vec3 reflected = reflect(-v, n);
+        float skyBand = smoothstep(-0.18, 0.62, reflected.y);
+        vec3 environment = mix(groundAmb * 0.75 + vec3(0.02, 0.025, 0.035), skyAmb * 1.7, skyBand);
+        float horizonStrip = exp(-pow((reflected.y - 0.16) / (0.08 + roughness * 0.08), 2.0));
+        environment += sunColor * horizonStrip * (1.10 - roughness * 0.35);
+        vec3 fresnel = metalF0 + (1.0 - metalF0) * pow(1.0 - max(dot(n, v), 0.0), 5.0);
+        vec3 metal = base * light * 0.28 + environment * fresnel * (1.65 - roughness * 0.65);
+        col = mix(col, metal, surfaceMetal);
+    }
     if (surfaceGloss > 0.0) {
         float spec = pow(max(dot(n, normalize(v - sunDir)), 0.0), 44.0) * sh;
         vec3 sheen = sunColor * spec;
@@ -132,7 +186,7 @@ void main() {
             vec3 h = normalize(v + d / max(len, 0.001));
             sheen += lightCol[i].rgb * lightCol[i].a * att * att * pow(max(dot(n, h), 0.0), 52.0);
         }
-        col += sheen * surfaceGloss * (1.0 - 0.75 * roughness) * 0.7;
+        col += sheen * mix(vec3(1.0), metalF0, surfaceMetal) * surfaceGloss * (1.0 - 0.75 * roughness) * 0.7;
     }
     if(surfaceWater>0.5) {
         float fresnel=pow(1.0-max(dot(n,v),0.0),5.0);
