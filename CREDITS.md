@@ -30,3 +30,8 @@ All CC0 (public domain), from OpenGameArt.org, loudness-matched for the game:
 - "The Bard's Tale" (loop) and "Rising Moon" by RandomMind
 - "Another August", "Dark Forest Theme" and "Battle Theme A" by cynicmusic
 - "Lost in the Meadows" by HaelDB
+
+## Fonts (SIL Open Font License 1.1, see assets/fonts/OFL-*.txt)
+- Cinzel and Cinzel Decorative by Natanael Gama
+- Cormorant Garamond by Christian Thalmann
+- Alegreya Sans by Juan Pablo del Peral (Huerta Tipográfica)

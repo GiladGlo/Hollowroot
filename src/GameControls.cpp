@@ -20,7 +20,7 @@ void Game::UpdateControls(float dt) {
         if (IsKeyPressed(KEY_ESCAPE)) { ctlCapture = -1; while (GetKeyPressed()) {} SfxUi("ui_back", 0.5f); return; }
         const int code = ctl::Capture();
         if (!code) return;
-        if (ctl::Reserved(code)) { ctlMsg = ctl::CodeName(code) + " is kept for the debug keys - pick another"; SfxUi("ui_error", 0.6f); return; }
+        if (ctl::Reserved(code)) { ctlMsg = ctl::CodeName(code) + " is kept for the menu / console / full screen - pick another"; SfxUi("ui_error", 0.6f); return; }
         ctlMsg.clear();
         for (int b = 0; b < ctl::NACT; ++b)                          // a key does one thing: take it off any other action
             for (int t = 0; t < 2; ++t)
@@ -63,20 +63,20 @@ void Game::DrawControls() {
     DrawRectangleRec(P, { 18, 16, 24, 246 });
     DrawRectangleLinesEx(P, 1.5f, gold);
     DrawRectangleLinesEx({ P.x + 4, P.y + 4, P.width - 8, P.height - 8 }, 1, goldDim);
-    DrawText("CONTROLS", CP_X + 14, CP_Y + 10, 20, { 255, 228, 160, 255 });
-    DrawText("click a key to change it", CP_X + 130, CP_Y + 16, 10, mute);
+    ui::Text("CONTROLS", CP_X + 14, CP_Y + 10, 20, { 255, 228, 160, 255 });
+    ui::Text("click a key to change it", CP_X + 130, CP_Y + 16, 10, mute);
     DrawLineEx({ (float)CP_X + 10, (float)CP_Y + 34 }, { (float)CP_X + CP_W - 10, (float)CP_Y + 34 }, 1, goldDim);
     for (int col = 0; col < 2; ++col) {
         const int x = CP_X + 14 + col * 282;
-        DrawText("ACTION", x, CP_Y + 40, 10, gold);
-        DrawText("KEY", x + 116, CP_Y + 40, 10, gold);
-        DrawText("ALSO", x + 194, CP_Y + 40, 10, gold);
+        ui::Text("ACTION", x, CP_Y + 40, 10, gold);
+        ui::Text("KEY", x + 116, CP_Y + 40, 10, gold);
+        ui::Text("ALSO", x + 194, CP_Y + 40, 10, gold);
     }
     const float pulse = 0.5f + 0.5f * std::sin(time * 8);
     for (int a = 0; a < ctl::NACT; ++a) {
         const Rectangle r0 = BindRect(a, 0);
         const bool none = !ctl::bind[a][0] && !ctl::bind[a][1];
-        DrawText(ctl::DEFS[a].name, (int)r0.x - 116, (int)r0.y + 4, 10, none ? Color{ 240, 110, 100, 255 } : text);
+        ui::Text(ctl::DEFS[a].name, (int)r0.x - 116, (int)r0.y + 4, 10, none ? Color{ 240, 110, 100, 255 } : text);
         for (int s = 0; s < 2; ++s) {
             const Rectangle r = BindRect(a, s);
             const bool sel = ctlSel == a * 2 + s, cap = ctlCapture == a * 2 + s;
@@ -84,19 +84,17 @@ void Game::DrawControls() {
             DrawRectangleRounded(r, 0.3f, 6, cap ? Color{ (unsigned char)(70 + 50 * pulse), 56, 24, 255 } : sel ? Color{ 60, 52, 40, 255 } : Color{ 32, 30, 40, 255 });
             DrawRectangleRoundedLinesEx(r, 0.3f, 6, 1, cap || sel ? gold : Color{ 70, 66, 78, 255 });
             const std::string n = cap ? "press a key" : ctl::CodeName(ctl::bind[a][s]);
-            DrawText(n.c_str(), (int)(r.x + r.width / 2 - MeasureText(n.c_str(), 10) / 2.0f), (int)r.y + 4, 10,
+            ui::Text(n.c_str(), (int)(r.x + r.width / 2 - ui::Measure(n.c_str(), 10) / 2.0f), (int)r.y + 4, 10,
                      cap ? Color{ 255, 230, 150, 255 } : ctl::bind[a][s] == 0 ? Color{ 100, 98, 108, 255 } : changed ? Color{ 140, 220, 255, 255 } : text);
         }
     }
-    // ---- debug keys (moved here from the title screen)
+    // ---- debug: everything moved to the console
     const int dy = CP_Y + 52 + ROWS * 21 + 8;
-    DrawText("DEBUG KEYS", CP_X + 14, dy, 10, gold);
-    DrawLineEx({ (float)CP_X + 86, (float)dy + 5 }, { (float)CP_X + CP_W - 14, (float)dy + 5 }, 1, goldDim);
-    const char* dbg[2] = { "F9  title: start in the Crystal Caves / in game: skip to the next region     F5  graphics quality",
-                           "F3  painted sprites / 3D     F4  3D hero on / off     F6  heat haze     F11  full screen     F12  screenshot" };
-    for (int i = 0; i < 2; ++i) DrawText(dbg[i], CP_X + 14, dy + 15 + i * 13, 10, mute);
-    if (!ctlMsg.empty()) DrawText(ctlMsg.c_str(), CP_X + CP_W / 2 - MeasureText(ctlMsg.c_str(), 10) / 2, CP_Y + CP_H - 34, 10, { 255, 210, 120, 255 });
+    ui::Text("DEBUG", CP_X + 14, dy, 10, gold);
+    DrawLineEx({ (float)CP_X + 56, (float)dy + 5 }, { (float)CP_X + CP_W - 14, (float)dy + 5 }, 1, goldDim);
+    ui::Text("~  debug console (type /? for the list of commands)      F11 / ALT+ENTER  full screen", CP_X + 14, dy + 15, 10, mute);
+    if (!ctlMsg.empty()) ui::Text(ctlMsg.c_str(), CP_X + CP_W / 2 - ui::Measure(ctlMsg.c_str(), 10) / 2, CP_Y + CP_H - 34, 10, { 255, 210, 120, 255 });
     const char* foot = ctlCapture >= 0 ? "Press the new key or mouse button      ESC  cancel"
                                        : "CLICK / ENTER  change      RIGHT-CLICK / DEL  clear      R  reset all      ESC  back";
-    DrawText(foot, CP_X + CP_W / 2 - MeasureText(foot, 10) / 2, CP_Y + CP_H - 19, 10, { 230, 200, 130, 255 });
+    ui::Text(foot, CP_X + CP_W / 2 - ui::Measure(foot, 10) / 2, CP_Y + CP_H - 19, 10, { 230, 200, 130, 255 });
 }

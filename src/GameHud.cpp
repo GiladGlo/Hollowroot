@@ -30,34 +30,34 @@ void Game::DrawHud() {
             const Color gc{ 120, 255, 150, (unsigned char)(170 + 85 * beat) };
             DrawTriangle({ ax + d * (8 + bob), ay }, { ax - d * (4 - bob), right ? ay - 9 : ay + 9 }, { ax - d * (4 - bob), right ? ay + 9 : ay - 9 }, gc);
             const char* lbl = TextFormat("%s %dm", fire ? "campfire" : "heal", (int)(best / TILE));
-            const int lw = MeasureText(lbl, 10);
-            DrawText(lbl, right ? (int)ax - 12 - lw : (int)ax + 12, (int)ay - 5, 10, gc);
+            const int lw = ui::Measure(lbl, 10);
+            ui::Text(lbl, right ? (int)ax - 12 - lw : (int)ax + 12, (int)ay - 5, 10, gc);
         }
     }
     DrawRectangle(8, 8, 124, 12, { 0, 0, 0, 160 });
     DrawRectangle(10, 10, (int)(120 * std::max(0.0f, pl.hp) / maxHp), 8, lowK > 0 ? Color{ (unsigned char)(200 + 55 * beat), (unsigned char)(50 + 60 * beat), 60, 255 } : Color{ 200, 50, 60, 255 });
-    DrawText(TextFormat("%d/%d", (int)std::ceil(std::max(0.0f, pl.hp)), (int)maxHp), 14, 9, 10, WHITE);
+    ui::Text(TextFormat("%d/%d", (int)std::ceil(std::max(0.0f, pl.hp)), (int)maxHp), 14, 9, 10, WHITE);
     DrawRectangle(8, 22, 124, 6, { 0, 0, 0, 160 });
     bool exh = pl.exhaustT > 0 && std::fmod(time, 0.25f) < 0.13f;
     DrawRectangle(10, 23, (int)(120 * pl.stamina / pl.st.MaxStamina()), 4, exh ? Color{ 230, 70, 60, 255 } : pl.sprinting ? Color{ 160, 240, 140, 255 } : Color{ 90, 200, 110, 255 });
     DrawRectangle(8, 29, 124, 7, { 0, 0, 0, 160 });
     DrawRectangle(10, 30, (int)(120 * pl.mana / pl.st.MaxMana()), 5, { 70, 130, 255, 255 });
-    DrawText(TextFormat("Lv %d", pl.level), 138, 9, 10, { 255, 230, 140, 255 });
+    ui::Text(TextFormat("Lv %d", pl.level), 138, 9, 10, { 255, 230, 140, 255 });
     if (Blessed()) {                                           // Soul's Blessing: a little wisp in a halo, +10% XP this depth
-        const int bx = 146 + MeasureText(TextFormat("Lv %d", pl.level), 10), by = 14;
+        const int bx = 146 + ui::Measure(TextFormat("Lv %d", pl.level), 10), by = 14;
         const float pulse = 0.8f + 0.2f * std::sin(time * 3);
         DrawCircleGradient(bx, by, 7 * pulse, { 170, 215, 255, 200 }, { 90, 140, 255, 0 });
         DrawCircleLines(bx, by, 6, { 190, 225, 255, 120 });
         DrawCircle(bx, by - 1, 2, WHITE);
-        DrawText("+10%", bx + 9, 9, 10, { 170, 215, 255, 255 });
+        ui::Text("+10%", bx + 9, 9, 10, { 170, 215, 255, 255 });
     }
     if (const Enemy* b = Boss()) {                                  // boss health bar, top centre
         const int bw = 240, bx = VW / 2 - bw / 2, byb = 40;
         const char* nm = b->form == 2 ? "ANCIENT CRYSTAL GOLEM" : b->form == 1 ? "GREATER CRYSTAL GOLEM" : "CRYSTAL GOLEM";
-        DrawText(nm, VW / 2 - MeasureText(nm, 10) / 2, byb - 12, 10, { 170, 230, 255, 255 });
+        ui::Text(nm, VW / 2 - ui::Measure(nm, 10) / 2, byb - 12, 10, { 170, 230, 255, 255 });
         DrawRectangle(bx - 2, byb - 2, bw + 4, 10, { 0, 0, 0, 180 });
         DrawRectangle(bx, byb, (int)(bw * std::max(0.0f, b->hp) / b->maxHp), 6, b->bt > 0 ? Color{ 120, 240, 255, 255 } : Color{ 190, 70, 80, 255 });
-        if (b->hp < b->maxHp * 0.5f) DrawText("ENRAGED", bx + bw - MeasureText("ENRAGED", 10), byb + 8, 10, { 255, 120, 90, 255 });
+        if (b->hp < b->maxHp * 0.5f) ui::Text("ENRAGED", bx + bw - ui::Measure("ENRAGED", 10), byb + 8, 10, { 255, 120, 90, 255 });
     }
 
     // spell bar: keys 1-4
@@ -92,7 +92,7 @@ void Game::DrawHud() {
             DrawCircleV(P(-0.3f, 0), 1.4f, fl ? Color{ 255, 190, 90, 255 } : Color{ 210, 180, 120, 255 });   // pommel
         }
         DrawRectangleLines(x, by, SZ, SZ, pl.swordTier ? fc : dim);
-        if (pl.weaponRank) DrawText(TextFormat("+%d", pl.weaponRank), x + 2, by + 1, 10, { 255, 220, 140, 255 });
+        if (pl.weaponRank) ui::Text(TextFormat("+%d", pl.weaponRank), x + 2, by + 1, 10, { 255, 220, 140, 255 });
         x += SZ + GAP;
         const bool on = pl.fireArrows > 0 && pl.fireOn;
         DrawRectangle(x, by, SZ, SZ, { 10, 10, 16, 190 });
@@ -117,13 +117,13 @@ void Game::DrawHud() {
         DrawRectangleLines(x, by, SZ, SZ, on ? fc : dim);
         if (pl.fireArrowCap > 0) {                                                       // arrow count: black on an orange tag, over the icon
             const char* n = TextFormat("%d", pl.fireArrows);
-            const int nw = MeasureText(n, 10);
+            const int nw = ui::Measure(n, 10);
             const Color tag = on ? fc : Color{ 150, 150, 160, 255 };
             DrawRectangle(x + SZ - nw - 4, by - 1, nw + 5, 10, tag);
-            DrawText(n, x + SZ - nw - 2, by - 1, 10, BLACK);
-            { std::string kn = KName(ctl::A_FIRE); if (kn.size() > 3) kn = kn.substr(0, 3); DrawText(kn.c_str(), x + 2, by + 1, 10, WHITE); }
+            ui::Text(n, x + SZ - nw - 2, by - 1, 10, BLACK);
+            { std::string kn = KName(ctl::A_FIRE); if (kn.size() > 3) kn = kn.substr(0, 3); ui::Text(kn.c_str(), x + 2, by + 1, 10, WHITE); }
         }
-        if (pl.emberShards > 0 && pl.weaponRank < 3) DrawText(TextFormat("shards %d/3", pl.emberShards), x - SZ - GAP, by + SZ + 2, 10, { 255, 190, 110, 255 });
+        if (pl.emberShards > 0 && pl.weaponRank < 3) ui::Text(TextFormat("shards %d/3", pl.emberShards), x - SZ - GAP, by + SZ + 2, 10, { 255, 190, 110, 255 });
     }
     for (int slotK = 0; slotK < NSPELL; ++slotK) {
         const int i = pl.slot[slotK];
@@ -138,19 +138,19 @@ void Game::DrawHud() {
             float k = pl.spellCd[i] / d.cooldown;
             DrawRectangle(x, by + (int)(SZ * (1 - k)), SZ, (int)(SZ * k) + 1, { 0, 0, 0, 140 });
         }
-        if (!known) DrawText("?", cx - 3, cy - 5, 10, { 150, 150, 160, 255 });
+        if (!known) ui::Text("?", cx - 3, cy - 5, 10, { 150, 150, 160, 255 });
         DrawRectangleLines(x, by, SZ, SZ, ready ? d.col : Color{ 90, 90, 100, 255 });
-        { std::string kn = KName(ctl::A_SPELL1 + slotK); if (kn.size() > 3) kn = kn.substr(0, 3); DrawText(kn.c_str(), x + 2, by + 1, 10, WHITE); }   // the bound key
+        { std::string kn = KName(ctl::A_SPELL1 + slotK); if (kn.size() > 3) kn = kn.substr(0, 3); ui::Text(kn.c_str(), x + 2, by + 1, 10, WHITE); }   // the bound key
 
         if (known) {
             for (int k = 0; k < pl.spellRank[i]; ++k) DrawRectangle(x + 3 + k * 4, by + SZ - 4, 3, 2, d.col);
-            DrawText(TextFormat("%d", (int)ManaCost(i)), x + SZ - MeasureText(TextFormat("%d", (int)ManaCost(i)), 10) - 2, by + 1, 10, { 140, 180, 255, 255 });
+            ui::Text(TextFormat("%d", (int)ManaCost(i)), x + SZ - ui::Measure(TextFormat("%d", (int)ManaCost(i)), 10) - 2, by + 1, 10, { 140, 180, 255, 255 });
         }
     }
     if (msgT > 0) {
         // place the notice where it hides the least: score the top / middle / bottom bands against the hero and enemies
         // (flying ones weigh more: the hawk fight happens up high), keep the current band unless another is clearly better
-        const int fs = lvl.throneTerrace ? 10 : 16, w = MeasureText(msg.c_str(), fs);
+        const int fs = lvl.throneTerrace ? 10 : 16, w = ui::Measure(msg.c_str(), fs);
         const float k = 1.33f;                                   // world px -> HUD px at the gameplay plane (camera fov / distance)
         auto ToHud = [&](float wx, float wy) { return Vector2{ VW / 2.0f + (wx - cam.x) * k, VH / 2.0f + (wy - cam.y + 29) * k }; };
         auto Cost = [&](float y) {
@@ -181,40 +181,42 @@ void Game::DrawHud() {
         const float fade = std::min(1.0f, msgT);
         Color c = msgCol; c.a = (unsigned char)(255 * fade);
         DrawRectangle(VW / 2 - w / 2 - 8, (int)msgY - 3, w + 16, fs + 7, { 0, 0, 0, (unsigned char)(110 * fade) });
-        DrawText(msg.c_str(), VW / 2 - w / 2, (int)msgY, fs, c);
+        ui::Text(msg.c_str(), VW / 2 - w / 2, (int)msgY, fs, c);
     } else msgTargetY = -1;
     if (NearCampfire() || NearRemains()) {                       // campfire / remains prompt
         const char* t = TextFormat("[%s]  %s", KName(ctl::A_INTERACT).c_str(), NearRemains() ? "Search the remains" : "Rest & save");
         float a = 0.75f + 0.25f * std::sin(time * 4);
-        DrawText(t, VW / 2 - MeasureText(t, 10) / 2, VH - 34, 10, { 255, 210, 140, (unsigned char)(255 * a) });
+        ui::Text(t, VW / 2 - ui::Measure(t, 10) / 2, VH - 34, 10, { 255, 210, 140, (unsigned char)(255 * a) });
     }
 
     const char* right = TextFormat("Depth %d   Threat %.1f   Kills %d", depth, threat, kills);
-    DrawRectangle(VW - MeasureText(right, 10) - 14, 6, MeasureText(right, 10) + 10, 15, { 0, 0, 0, 120 });
-    DrawText(right, VW - MeasureText(right, 10) - 8, 9, 10, WHITE);
-    const char* fps = TextFormat("%d FPS", GetFPS());                          // small debug counter
-    DrawText(fps, VW - MeasureText(fps, 10) - 8, 24, 10, { 160, 255, 160, 170 });
+    DrawRectangle(VW - ui::Measure(right, 10) - 14, 6, ui::Measure(right, 10) + 10, 15, { 0, 0, 0, 120 });
+    ui::Text(right, VW - ui::Measure(right, 10) - 8, 9, 10, WHITE);
+    if (showFps) {                                                             // console: /fps
+        const char* fps = TextFormat("%d FPS", GetFPS());
+        ui::Text(fps, VW - ui::Measure(fps, 10) - 8, 24, 10, { 160, 255, 160, 170 });
+    }
 
     int need = rpg::XpToNext(pl.level);
     DrawRectangle(0, VH - 5, VW, 5, { 0, 0, 0, 170 });
     DrawRectangle(0, VH - 4, (int)(VW * (float)pl.xp / need), 3, { 170, 110, 255, 255 });
-    DrawText(TextFormat("XP %d / %d", pl.xp, need), 8, VH - 16, 10, { 210, 190, 255, 255 });
+    ui::Text(TextFormat("XP %d / %d", pl.xp, need), 8, VH - 16, 10, { 210, 190, 255, 255 });
 
     if (pl.attrPoints > 0 && std::fmod(time, 1.0f) < 0.7f) {
         const char* t = TextFormat("+%d attribute points  [%s]", pl.attrPoints, KName(ctl::A_CHAR).c_str());
-        DrawText(t, VW - MeasureText(t, 10) - 8, VH - 16, 10, { 255, 220, 80, 255 });
+        ui::Text(t, VW - ui::Measure(t, 10) - 8, VH - 16, 10, { 255, 220, 80, 255 });
     }
     {                                                            // second line: new gear in the bag, unspent skill points
         int y = VH - 28;
-        if (newGearT > 0 && std::fmod(time, 1.0f) < 0.7f) { const char* t = TextFormat("new gear in the bag  [%s]", KName(ctl::A_GEAR).c_str()); DrawText(t, VW - MeasureText(t, 10) - 8, y, 10, { 255, 214, 80, 255 }); y -= 12; }
-        if (pl.skillPoints > 0 && std::fmod(time + 0.5f, 1.0f) < 0.7f) { const char* t = TextFormat("+%d skill point%s  [%s]", pl.skillPoints, pl.skillPoints > 1 ? "s" : "", KName(ctl::A_SKILLS).c_str()); DrawText(t, VW - MeasureText(t, 10) - 8, y, 10, { 140, 200, 255, 255 }); }
+        if (newGearT > 0 && std::fmod(time, 1.0f) < 0.7f) { const char* t = TextFormat("new gear in the bag  [%s]", KName(ctl::A_GEAR).c_str()); ui::Text(t, VW - ui::Measure(t, 10) - 8, y, 10, { 255, 214, 80, 255 }); y -= 12; }
+        if (pl.skillPoints > 0 && std::fmod(time + 0.5f, 1.0f) < 0.7f) { const char* t = TextFormat("+%d skill point%s  [%s]", pl.skillPoints, pl.skillPoints > 1 ? "s" : "", KName(ctl::A_SKILLS).c_str()); ui::Text(t, VW - ui::Measure(t, 10) - 8, y, 10, { 140, 200, 255, 255 }); }
     }
     if (pl.shield > 0) DrawRectangle(10, 6, (int)(120 * std::min(1.0f, pl.shield / (pl.st.MaxHp() * 0.12f))), 2, { 150, 200, 255, 255 });   // Arcane Ward
     if (banner > 0) {
         unsigned char a = (unsigned char)(255 * std::min(1.0f, banner));
         const char* t1 = TextFormat("DEPTH %d", depth);
-        DrawText(t1, VW / 2 - MeasureText(t1, 30) / 2, 70, 30, { 255, 240, 210, a });
-        DrawText(BiomeName(depth), VW / 2 - MeasureText(BiomeName(depth), 10) / 2, 104, 10, { 230, 220, 200, a });
+        ui::Text(t1, VW / 2 - ui::Measure(t1, 30) / 2, 70, 30, { 255, 240, 210, a });
+        ui::Text(BiomeName(depth), VW / 2 - ui::Measure(BiomeName(depth), 10) / 2, 104, 10, { 230, 220, 200, a });
     }
 }
 
@@ -233,8 +235,8 @@ void Game::DrawCharPanel() {
         DrawPoly(c, 4, 6, 0, gold); DrawPoly(c, 4, 3, 0, { 170, 40, 40, 255 });
     }
     auto Section = [&](const char* t, float x, float y, float w) {
-        DrawText(t, (int)x, (int)y, 10, gold);
-        float tx = x + MeasureText(t, 10) + 6;
+        ui::Text(t, (int)x, (int)y, 10, gold);
+        float tx = x + ui::Measure(t, 10) + 6;
         DrawLineEx({ tx, y + 5 }, { x + w, y + 5 }, 1, goldDim);
     };
     // ---- header
@@ -248,7 +250,7 @@ void Game::DrawCharPanel() {
             DrawRectangleRounded(r, 0.3f, 6, on ? Color{ 92, 70, 36, 255 } : hv ? Color{ 50, 46, 52, 255 } : Color{ 34, 32, 40, 255 });
             DrawRectangleRoundedLinesEx(r, 0.3f, 6, 1, on ? gold : goldDim);
             KeyCap(r.x + 3, r.y + 2.5f, tk[i].c_str(), on);
-            DrawText(tn[i], (int)r.x + 20, (int)r.y + 5, 10, on ? Color{ 255, 228, 160, 255 } : mute);
+            ui::Text(tn[i], (int)r.x + 20, (int)r.y + 5, 10, on ? Color{ 255, 228, 160, 255 } : mute);
             const bool dot = (i == 1 && newGearT > 0) || (i == 2 && pl.skillPoints > 0 && !on);
             if (dot && !on) DrawCircleV({ r.x + r.width - 4, r.y + 3 }, 2.5f + pulse, { 255, 210, 90, 255 });
         }
@@ -259,12 +261,12 @@ void Game::DrawCharPanel() {
         float x = (float)CP_X + CP_W - 14;
         auto Badge = [&](const char* t, int n, Color c, bool glow) {
             const char* s2 = TextFormat("%d %s", n, t);
-            float w = (float)MeasureText(s2, 10) + 14;
+            float w = (float)ui::Measure(s2, 10) + 14;
             x -= w;
             Color bg = glow ? Color{ (unsigned char)(70 + 40 * pulse), (unsigned char)(54 + 30 * pulse), 20, 255 } : Color{ 36, 34, 42, 255 };
             DrawRectangleRounded({ x, (float)CP_Y + 10, w, 16 }, 0.5f, 6, bg);
             DrawRectangleRoundedLinesEx({ x, (float)CP_Y + 10, w, 16 }, 0.5f, 6, 1, glow ? c : Color{ 80, 78, 90, 255 });
-            DrawText(s2, (int)x + 7, CP_Y + 13, 10, glow ? c : mute);
+            ui::Text(s2, (int)x + 7, CP_Y + 13, 10, glow ? c : mute);
             x -= 6;
         };
         Badge(pl.skillPoints == 1 ? "SKILL POINT" : "SKILL POINTS", pl.skillPoints, { 140, 200, 255, 255 }, pl.skillPoints > 0);
@@ -274,12 +276,12 @@ void Game::DrawCharPanel() {
         if (panelTab == 1) DrawGearTab(); else DrawSkillTab();
         float fx = CP_X + 14, fy = CP_Y + CP_H - 19;
         auto Hint = [&](const char* k, const char* t) {
-            float w = (float)MeasureText(k, 10) + 8;
+            float w = (float)ui::Measure(k, 10) + 8;
             DrawRectangleRounded({ fx, fy - 1, w, 12 }, 0.3f, 4, { 40, 38, 46, 255 });
-            DrawText(k, (int)fx + 4, (int)fy, 10, { 230, 200, 130, 255 });
+            ui::Text(k, (int)fx + 4, (int)fy, 10, { 230, 200, 130, 255 });
             fx += w + 4;
-            DrawText(t, (int)fx, (int)fy, 10, mute);
-            fx += MeasureText(t, 10) + 14;
+            ui::Text(t, (int)fx, (int)fy, 10, mute);
+            fx += ui::Measure(t, 10) + 14;
         };
         if (panelTab == 1) { Hint("DOUBLE / RIGHT-CLICK", "equip / take off"); Hint("X", "salvage"); }
         else { Hint("CLICK / ENTER", "learn"); Hint("ARROWS", "select"); }
@@ -293,18 +295,18 @@ void Game::DrawCharPanel() {
         Vector2 b = { LX + 18, (float)CP_Y + 58 };                // level badge
         DrawCircleV(b, 17, gold); DrawCircleV(b, 15, { 40, 32, 24, 255 }); DrawCircleLinesV(b, 12.5f, goldDim);
         const char* lv = TextFormat("%d", pl.level);
-        DrawText(lv, (int)(b.x - MeasureText(lv, 20) / 2.0f), (int)b.y - 9, 20, { 255, 230, 150, 255 });
-        DrawText("LEVEL", (int)LX + 42, CP_Y + 44, 10, gold);
+        ui::Text(lv, (int)(b.x - ui::Measure(lv, 20) / 2.0f), (int)b.y - 9, 20, { 255, 230, 150, 255 });
+        ui::Text("LEVEL", (int)LX + 42, CP_Y + 44, 10, gold);
         int need = rpg::XpToNext(pl.level);
         DrawRectangle((int)LX + 42, CP_Y + 57, 120, 6, { 30, 26, 40, 255 });
         DrawRectangleGradientH((int)LX + 42, CP_Y + 57, (int)(120.0f * pl.xp / need), 6, { 120, 70, 220, 255 }, { 200, 150, 255, 255 });
         DrawRectangleLines((int)LX + 42, CP_Y + 57, 120, 6, { 80, 70, 110, 255 });
-        DrawText(TextFormat("%d / %d XP", pl.xp, need), (int)LX + 42, CP_Y + 66, 10, mute);
+        ui::Text(TextFormat("%d / %d XP", pl.xp, need), (int)LX + 42, CP_Y + 66, 10, mute);
     }
     auto Bar = [&](float y, const char* name, float v, float mx, Color c0, Color c1) {
-        DrawText(name, (int)LX, (int)y, 10, text);
+        ui::Text(name, (int)LX, (int)y, 10, text);
         const char* val = TextFormat("%d / %d", (int)std::ceil(std::max(0.0f, v)), (int)mx);
-        DrawText(val, (int)(LX + LW - MeasureText(val, 10)), (int)y, 10, mute);
+        ui::Text(val, (int)(LX + LW - ui::Measure(val, 10)), (int)y, 10, mute);
         DrawRectangle((int)LX, (int)y + 12, (int)LW, 5, { 30, 26, 36, 255 });
         DrawRectangleGradientH((int)LX, (int)y + 12, (int)(LW * std::clamp(v / mx, 0.0f, 1.0f)), 5, c0, c1);
     };
@@ -323,16 +325,16 @@ void Game::DrawCharPanel() {
     };
     for (int i = 0; i < 6; ++i) {
         float y = CP_Y + 170.0f + i * 13;
-        DrawText(combat[i].k, (int)LX, (int)y, 10, mute);
-        DrawText(combat[i].v.c_str(), (int)(LX + LW - MeasureText(combat[i].v.c_str(), 10)), (int)y, 10, text);
+        ui::Text(combat[i].k, (int)LX, (int)y, 10, mute);
+        ui::Text(combat[i].v.c_str(), (int)(LX + LW - ui::Measure(combat[i].v.c_str(), 10)), (int)y, 10, text);
     }
     Section("JOURNEY", LX, CP_Y + 254.0f, LW);
     const char* jv[3] = { TextFormat("%d", depth), TextFormat("%d", kills), BiomeName(depth) };
     const char* jk[3] = { "Depth", "Kills", "Region" };
     for (int i = 0; i < 3; ++i) {
         std::string v = jv[i];
-        DrawText(jk[i], (int)LX, CP_Y + 268 + i * 13, 10, mute);
-        DrawText(v.c_str(), (int)(LX + LW - MeasureText(v.c_str(), 10)), CP_Y + 268 + i * 13, 10, text);
+        ui::Text(jk[i], (int)LX, CP_Y + 268 + i * 13, 10, mute);
+        ui::Text(v.c_str(), (int)(LX + LW - ui::Measure(v.c_str(), 10)), CP_Y + 268 + i * 13, 10, text);
     }
     DrawLineEx({ LX + LW + 10, (float)CP_Y + 42 }, { LX + LW + 10, (float)CP_Y + CP_H - 26 }, 1, { 60, 52, 44, 255 });
     // ---- attribute cards
@@ -356,14 +358,14 @@ void Game::DrawCharPanel() {
         if (panelFlash[i] > 0) DrawRectangleRec(r, { 255, 255, 255, (unsigned char)(160 * panelFlash[i] / 0.35f) });
         KeyCap(r.x + 8, r.y + 4, TextFormat("%d", i + 1), canA);
         DrawAttrIcon(i, r.x + 14, r.y + 26, c);
-        DrawText(at[i].name, (int)r.x + 28, (int)r.y + 4, 10, c);
-        DrawText(TextFormat("%d", at[i].val), (int)r.x + 28, (int)r.y + 16, 20, text);
+        ui::Text(at[i].name, (int)r.x + 28, (int)r.y + 4, 10, c);
+        ui::Text(TextFormat("%d", at[i].val), (int)r.x + 28, (int)r.y + 16, 20, text);
         { const int gb[5] = { st.b.str, st.b.dex, st.b.intl, st.b.vit, st.b.agi };
-          if (gb[i] > 0) DrawText(TextFormat("+%d", gb[i]), (int)r.x + 28 + MeasureText(TextFormat("%d", at[i].val), 20) + 3, (int)r.y + 17, 10, { 130, 235, 140, 255 }); }
+          if (gb[i] > 0) ui::Text(TextFormat("+%d", gb[i]), (int)r.x + 28 + ui::Measure(TextFormat("%d", at[i].val), 20) + 3, (int)r.y + 17, 10, { 130, 235, 140, 255 }); }
         DrawRectangle((int)r.x + 52, (int)r.y + 29, 40, 3, { 20, 18, 26, 255 });
         DrawRectangle((int)r.x + 52, (int)r.y + 29, (int)(40 * std::min(1.0f, at[i].val / 30.0f)), 3, c);
-        DrawText(at[i].now.c_str(), (int)r.x + 112, (int)r.y + 7, 10, text);
-        DrawText(TextFormat("next:  %s", at[i].plus.c_str()), (int)r.x + 112, (int)r.y + 22, 10, canA ? Color{ 130, 235, 140, 255 } : Color{ 100, 130, 105, 255 });
+        ui::Text(at[i].now.c_str(), (int)r.x + 112, (int)r.y + 7, 10, text);
+        ui::Text(TextFormat("next:  %s", at[i].plus.c_str()), (int)r.x + 112, (int)r.y + 22, 10, canA ? Color{ 130, 235, 140, 255 } : Color{ 100, 130, 105, 255 });
         if (canA) {                                               // pulsing "+" to spend
             Vector2 pc = { r.x + r.width - 13, r.y + r.height / 2 };
             DrawCircleV(pc, 7 + (hov ? 1.5f : pulse), { 60, 150, 70, (unsigned char)(hov ? 255 : 200) });
@@ -390,29 +392,29 @@ void Game::DrawCharPanel() {
         { std::string kn = KName(ctl::A_SPELL1 + k); KeyCap(r.x + 3, r.y + 3, kn.size() == 1 ? kn.c_str() : TextFormat("%d", k + 1), true); }   // the key that casts it
         if (known) {
             DrawSpellIcon(i, r.x + 12, r.y + 26, d.col, true);
-            DrawText(shortName[i], (int)r.x + 25, (int)r.y + 4, 10, d.col);
+            ui::Text(shortName[i], (int)r.x + 25, (int)r.y + 4, 10, d.col);
             for (int k = 0; k < SPELL_MAX_RANK; ++k)
                 DrawRectangle((int)r.x + 25 + k * 7, (int)r.y + 17, 5, 4, k < pl.spellRank[i] ? d.col : Color{ 60, 58, 66, 255 });
-            if (capped && canS) DrawText(TextFormat("next: Lv %d", nextLv), (int)r.x + 25, (int)r.y + 25, 10, { 200, 140, 120, 255 });
-            else DrawText(TextFormat("%d mana", (int)ManaCost(i)), (int)r.x + 25, (int)r.y + 25, 10, { 140, 180, 255, 255 });
+            if (capped && canS) ui::Text(TextFormat("next: Lv %d", nextLv), (int)r.x + 25, (int)r.y + 25, 10, { 200, 140, 120, 255 });
+            else ui::Text(TextFormat("%d mana", (int)ManaCost(i)), (int)r.x + 25, (int)r.y + 25, 10, { 140, 180, 255, 255 });
             if (up) { Vector2 pc = { r.x + r.width - 8, r.y + 8 }; DrawCircleV(pc, 5 + pulse, { 60, 110, 170, 230 }); DrawRectangle((int)pc.x - 3, (int)pc.y - 1, 6, 2, WHITE); DrawRectangle((int)pc.x - 1, (int)pc.y - 3, 2, 6, WHITE); }
         } else {                                                  // locked: padlock + hint
             float lx = r.x + 12, ly = r.y + 26;
             DrawRing({ lx, ly - 3 }, 3, 4.5f, 180, 360, 8, { 110, 108, 118, 255 });
             DrawRectangle((int)lx - 5, (int)ly - 2, 10, 8, { 110, 108, 118, 255 });
-            DrawText("???", (int)r.x + 25, (int)r.y + 6, 10, mute);
-            DrawText("find scroll", (int)r.x + 25, (int)r.y + 21, 10, { 110, 108, 118, 255 });
+            ui::Text("???", (int)r.x + 25, (int)r.y + 6, 10, mute);
+            ui::Text("find scroll", (int)r.x + 25, (int)r.y + 21, 10, { 110, 108, 118, 255 });
         }
     }
     // ---- footer hints
     float fx = CP_X + 14, fy = CP_Y + CP_H - 19;
     auto Hint = [&](const char* k, const char* t) {
-        float w = (float)MeasureText(k, 10) + 8;
+        float w = (float)ui::Measure(k, 10) + 8;
         DrawRectangleRounded({ fx, fy - 1, w, 12 }, 0.3f, 4, { 40, 38, 46, 255 });
-        DrawText(k, (int)fx + 4, (int)fy, 10, { 230, 200, 130, 255 });
+        ui::Text(k, (int)fx + 4, (int)fy, 10, { 230, 200, 130, 255 });
         fx += w + 4;
-        DrawText(t, (int)fx, (int)fy, 10, mute);
-        fx += MeasureText(t, 10) + 14;
+        ui::Text(t, (int)fx, (int)fy, 10, mute);
+        fx += ui::Measure(t, 10) + 14;
     };
     Hint("1-5", "spend attribute");
     Hint("6-9 / CLICK", "rank up spell");
@@ -427,7 +429,7 @@ void Game::DrawQuitAsk() {                                       // title screen
     DrawRectangleRec(P, { 18, 16, 24, 246 });
     DrawRectangleLinesEx(P, 1.5f, gold);
     const char* t = "Quit Hollowroot?";
-    DrawText(t, VW / 2 - MeasureText(t, 20) / 2, 156, 20, { 255, 228, 160, 255 });
+    ui::Text(t, VW / 2 - ui::Measure(t, 20) / 2, 156, 20, { 255, 228, 160, 255 });
     const Vector2 m = VMouse();
     const char* lab[2] = { "QUIT", "STAY" }, *key[2] = { "Y", "N" };
     for (int i = 0; i < 2; ++i) {
@@ -436,10 +438,10 @@ void Game::DrawQuitAsk() {                                       // title screen
         DrawRectangleRounded(r, 0.3f, 6, sel ? Color{ 92, 70, 36, 255 } : Color{ 36, 34, 42, 255 });
         DrawRectangleRoundedLinesEx(r, 0.3f, 6, sel ? 2 : 1, i == 0 ? Color{ 235, 130, 110, 255 } : gold);
         KeyCap(r.x + 4, r.y + 3.5f, key[i], true);
-        DrawText(lab[i], (int)(r.x + 24), (int)r.y + 6, 10, WHITE);
+        ui::Text(lab[i], (int)(r.x + 24), (int)r.y + 6, 10, WHITE);
     }
     const char* h = "ARROWS choose   ENTER confirm";
-    DrawText(h, VW / 2 - MeasureText(h, 10) / 2, 220, 10, { 150, 146, 150, 255 });
+    ui::Text(h, VW / 2 - ui::Measure(h, 10) / 2, 220, 10, { 150, 146, 150, 255 });
 }
 
 void Game::DrawCredits() {                                      // title screen: K shows the full credits (mirrors CREDITS.md)
@@ -464,7 +466,7 @@ void Game::DrawCredits() {                                      // title screen:
     for (int i = 0; i < n; ++i) {
         const bool head = i == 0 || i == 1 || i == 7 || i == 10, last = i == n - 1;
         if ((head && i > 0) || last) y += 6;                       // gap before each section
-        DrawText(t[i], VW / 2 - MeasureText(t[i], 10) / 2, y, 10, head ? Color{ 255, 220, 140, 255 } : last ? Color{ 255, 220, 80, 255 } : Color{ 225, 225, 225, 255 });
+        ui::Text(t[i], VW / 2 - ui::Measure(t[i], 10) / 2, y, 10, head ? Color{ 255, 220, 140, 255 } : last ? Color{ 255, 220, 80, 255 } : Color{ 225, 225, 225, 255 });
         y += 13;
     }
 }
@@ -486,8 +488,7 @@ void Game::DrawOverlay() {
     switch (state) {
     case State::Title: {
         DrawRectangle(0, 0, VW, VH, { 0, 0, 0, 110 });
-        DrawText("HOLLOWROOT", VW / 2 - MeasureText("HOLLOWROOT", 40) / 2, 70, 40, { 255, 230, 160, 255 });
-        DrawText("prototype M0", VW / 2 - MeasureText("prototype M0", 10) / 2, 116, 10, LIGHTGRAY);
+        ui::Text("HOLLOWROOT", VW / 2 - ui::Measure("HOLLOWROOT", 40) / 2, 70, 40, { 255, 230, 160, 255 });
         using namespace ctl;
         auto Two = [](int a) { std::string s = CodeName(bind[a][0]); if (bind[a][1]) s += " / " + CodeName(bind[a][1]); return s; };
         const std::string l0 = KName(A_LEFT) + " / " + KName(A_RIGHT) + "  move     " + Two(A_JUMP) + "  jump (grab ledges while falling, jump again to pull up)";
@@ -500,12 +501,12 @@ void Game::DrawOverlay() {
         else if (quitAsk) DrawQuitAsk();
         else {
             for (int i = 0; i < 5; ++i)
-                DrawText(lines[i].c_str(), VW / 2 - MeasureText(lines[i].c_str(), 10) / 2, 170 + i * 18, 10, i == 4 ? Color{ 255, 220, 80, 255 } : WHITE);
+                ui::Text(lines[i].c_str(), VW / 2 - ui::Measure(lines[i].c_str(), 10) / 2, 170 + i * 18, 10, i == 4 ? Color{ 255, 220, 80, 255 } : WHITE);
             // third-party models still in the game (CC BY requires attribution; CC0 credited as thanks). Full list: K / CREDITS.md
             const char* c1 = "Hero & wolf models: Quaternius (CC0)";
             const char* c2 = "Hawk model: \"Hawk Lp Rigged\" by Sherkiz, via Poly Pizza (CC BY 4.0)";
-            DrawText(c1, VW / 2 - MeasureText(c1, 10) / 2, VH - 30, 10, { 200, 200, 200, 200 });
-            DrawText(c2, VW / 2 - MeasureText(c2, 10) / 2, VH - 17, 10, { 200, 200, 200, 200 });
+            ui::Text(c1, VW / 2 - ui::Measure(c1, 10) / 2, VH - 30, 10, { 200, 200, 200, 200 });
+            ui::Text(c2, VW / 2 - ui::Measure(c2, 10) / 2, VH - 17, 10, { 200, 200, 200, 200 });
         }
         break;
     }
@@ -518,32 +519,32 @@ void Game::DrawOverlay() {
     case State::Paused:
         DrawHud();
         DrawRectangle(0, 0, VW, VH, { 0, 0, 0, 140 });
-        DrawText("PAUSED", VW / 2 - MeasureText("PAUSED", 30) / 2, 140, 30, WHITE);
-        DrawText("ESC resume    C controls    Q quit to title", VW / 2 - MeasureText("ESC resume    C controls    Q quit to title", 10) / 2, 180, 10, LIGHTGRAY);
+        ui::Text("PAUSED", VW / 2 - ui::Measure("PAUSED", 30) / 2, 140, 30, WHITE);
+        ui::Text("ESC resume    C controls    Q quit to title", VW / 2 - ui::Measure("ESC resume    C controls    Q quit to title", 10) / 2, 180, 10, LIGHTGRAY);
         DrawVolumeMenu(204);
         if (ctlOpen) DrawControls();
         break;
     case State::Victory:
         DrawRectangle(0,0,VW,VH,{8,13,23,205});
-        DrawText("THE HOLLOW KING HAS FALLEN",VW/2-MeasureText("THE HOLLOW KING HAS FALLEN",22)/2,120,22,{233,211,168,255});
-        DrawText("The storm breaks. The roots can breathe again.",VW/2-MeasureText("The storm breaks. The roots can breathe again.",10)/2,164,10,{193,208,224,255});
-        DrawText("VICTORY",VW/2-MeasureText("VICTORY",30)/2,196,30,{255,166,77,255});
-        DrawText("Enter / Interact - return to title",VW/2-MeasureText("Enter / Interact - return to title",10)/2,257,10,{193,208,224,255});
+        ui::Text("THE HOLLOW KING HAS FALLEN",VW/2-ui::Measure("THE HOLLOW KING HAS FALLEN",22)/2,120,22,{233,211,168,255});
+        ui::Text("The storm breaks. The roots can breathe again.",VW/2-ui::Measure("The storm breaks. The roots can breathe again.",10)/2,164,10,{193,208,224,255});
+        ui::Text("VICTORY",VW/2-ui::Measure("VICTORY",30)/2,196,30,{255,166,77,255});
+        ui::Text("Enter / Interact - return to title",VW/2-ui::Measure("Enter / Interact - return to title",10)/2,257,10,{193,208,224,255});
         break;
     case State::Dead:
         DrawRectangle(0, 0, VW, VH, { 40, 0, 0, 170 });
-        DrawText("YOU DIED", VW / 2 - MeasureText("YOU DIED", 40) / 2, 110, 40, { 230, 60, 60, 255 });
+        ui::Text("YOU DIED", VW / 2 - ui::Measure("YOU DIED", 40) / 2, 110, 40, { 230, 60, 60, 255 });
     {
         const char* l1 = restDepth > 0 ? TextFormat("Fell at depth %d with %d kills.  You rested at a campfire: no XP lost.", depth, kills)
                                        : TextFormat("Fell at depth %d with %d kills.  Lost %d XP (level kept).", depth, kills, lostXp);
-        DrawText(l1, VW / 2 - MeasureText(l1, 10) / 2, 160, 10, WHITE);
+        ui::Text(l1, VW / 2 - ui::Measure(l1, 10) / 2, 160, 10, WHITE);
         if (restDepth > 1) {                                       // where to wake: the campfire, or easier ground to level up
             const int w = std::max(1, wakeDepth);
             const char* l2 = TextFormat("<   Wake at depth %d %s   >", w, w == restDepth ? "(campfire)" : "(easier ground)");
-            DrawText(l2, VW / 2 - MeasureText(l2, 10) / 2, 180, 10, { 255, 200, 120, 255 });
+            ui::Text(l2, VW / 2 - ui::Measure(l2, 10) / 2, 180, 10, { 255, 200, 120, 255 });
         }
         const char* l3 = restDepth > 1 ? "LEFT / RIGHT choose      ENTER wake      L  load game" : "Press ENTER to try again      L  load game";
-        DrawText(l3, VW / 2 - MeasureText(l3, 10) / 2, 200, 10, { 255, 220, 80, 255 });
+        ui::Text(l3, VW / 2 - ui::Measure(l3, 10) / 2, 200, 10, { 255, 220, 80, 255 });
     }
         break;
     }

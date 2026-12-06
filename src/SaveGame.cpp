@@ -202,10 +202,10 @@ void Game::DrawSlots() {
     const char* title = slotSaving ? "REST & SAVE" : "LOAD GAME";
     DrawRectangle(VW / 2 - 166, 64, 332, 274, ink);
     DrawRectangleLines(VW / 2 - 166, 64, 332, 274, gold);
-    DrawText(title, VW / 2 - MeasureText(title, 20) / 2, 76, 20, gold);
+    ui::Text(title, VW / 2 - ui::Measure(title, 20) / 2, 76, 20, gold);
     if (slotSaving) {
         const char* sub = "The fire restores you. Choose a slot.";
-        DrawText(sub, VW / 2 - MeasureText(sub, 10) / 2, 97, 10, mute);
+        ui::Text(sub, VW / 2 - ui::Measure(sub, 10) / 2, 97, 10, mute);
     }
     for (int i = 0; i < NSLOT; ++i) {
         Rectangle r = SlotRect(i);
@@ -214,20 +214,20 @@ void Game::DrawSlots() {
         DrawRectangleRec(r, sel ? Color{ 60, 46, 30, 255 } : Color{ 32, 28, 36, 255 });
         DrawRectangleLinesEx(r, 1, sel ? gold : Color{ 80, 72, 70, 255 });
         if (sel && slotFlash > 0) DrawRectangleRec(r, { 255, 60, 60, (unsigned char)(200 * slotFlash) });
-        DrawText(TextFormat("SLOT %d", i + 1), (int)r.x + 10, (int)r.y + 7, 10, sel ? gold : mute);
+        ui::Text(TextFormat("SLOT %d", i + 1), (int)r.x + 10, (int)r.y + 7, 10, sel ? gold : mute);
         if (si.used) {
-            DrawText(TextFormat("Level %d   Depth %d   %d kills", si.level, si.depth, si.kills), (int)r.x + 10, (int)r.y + 22, 10, text);
-            DrawText(si.when.c_str(), (int)(r.x + r.width) - MeasureText(si.when.c_str(), 10) - 10, (int)r.y + 7, 10, mute);
-        } else DrawText("- empty -", (int)r.x + 10, (int)r.y + 22, 10, mute);
+            ui::Text(TextFormat("Level %d   Depth %d   %d kills", si.level, si.depth, si.kills), (int)r.x + 10, (int)r.y + 22, 10, text);
+            ui::Text(si.when.c_str(), (int)(r.x + r.width) - ui::Measure(si.when.c_str(), 10) - 10, (int)r.y + 7, 10, mute);
+        } else ui::Text("- empty -", (int)r.x + 10, (int)r.y + 22, 10, mute);
         if (sel && slotDelete == i)
-            DrawText("Delete this save? Press X again", (int)(r.x + r.width) - MeasureText("Delete this save? Press X again", 10) - 10, (int)r.y + 22, 10, { 255, 90, 80, 255 });
+            ui::Text("Delete this save? Press X again", (int)(r.x + r.width) - ui::Measure("Delete this save? Press X again", 10) - 10, (int)r.y + 22, 10, { 255, 90, 80, 255 });
         else if (sel && slotSaving && slotConfirm == i)
-            DrawText("Overwrite? Press again", (int)(r.x + r.width) - MeasureText("Overwrite? Press again", 10) - 10, (int)r.y + 22, 10, { 255, 140, 90, 255 });
+            ui::Text("Overwrite? Press again", (int)(r.x + r.width) - ui::Measure("Overwrite? Press again", 10) - 10, (int)r.y + 22, 10, { 255, 140, 90, 255 });
     }
     const char* help1 = slotSaving ? "UP/DOWN or 1-3 choose      ENTER / F save" : "UP/DOWN or 1-3 choose      ENTER load";   // two lines: fits inside the panel
     const char* help2 = "X delete      ESC back";
-    DrawText(help1, VW / 2 - MeasureText(help1, 10) / 2, 306, 10, mute);
-    DrawText(help2, VW / 2 - MeasureText(help2, 10) / 2, 320, 10, mute);
+    ui::Text(help1, VW / 2 - ui::Measure(help1, 10) / 2, 306, 10, mute);
+    ui::Text(help2, VW / 2 - ui::Measure(help2, 10) / 2, 320, 10, mute);
 }
 
 bool Game::TestSaveLoad() {                                       // self-test: save a modified hero to a scratch slot, reload it
@@ -498,29 +498,29 @@ void Game::UpdateVolumeMenu() {
 void Game::DrawVolumeMenu(float y) {
     const char* names[4] = { "Master", "Music", "Effects", "Ambience" };
     const char* head = muted ? "SETTINGS  (sound muted)" : "SETTINGS";
-    DrawText(head, VW / 2 - MeasureText(head, 10) / 2, (int)y, 10, { 214, 176, 104, 255 });
+    ui::Text(head, VW / 2 - ui::Measure(head, 10) / 2, (int)y, 10, { 214, 176, 104, 255 });
     for (int i = 0; i < 4; ++i) {
         Rectangle r = VolBar(i, y);
         const bool sel = i == volSel;
-        DrawText(names[i], (int)r.x - 12 - MeasureText(names[i], 10), (int)r.y - 1, 10, sel ? Color{ 255, 230, 160, 255 } : Color{ 170, 170, 180, 255 });
+        ui::Text(names[i], (int)r.x - 12 - ui::Measure(names[i], 10), (int)r.y - 1, 10, sel ? Color{ 255, 230, 160, 255 } : Color{ 170, 170, 180, 255 });
         DrawRectangleRec(r, { 40, 40, 50, 220 });
         DrawRectangle((int)r.x, (int)r.y, (int)(r.width * vol[i]), (int)r.height, muted ? Color{ 90, 90, 100, 255 } : sel ? Color{ 150, 200, 255, 255 } : Color{ 100, 140, 200, 255 });
         if (sel) DrawRectangleLinesEx({ r.x - 2, r.y - 2, r.width + 4, r.height + 4 }, 1, { 255, 230, 160, 255 });
-        DrawText(TextFormat("%d%%", (int)std::lround(vol[i] * 100)), (int)(r.x + r.width + 8), (int)r.y - 1, 10, { 200, 200, 210, 255 });
+        ui::Text(TextFormat("%d%%", (int)std::lround(vol[i] * 100)), (int)(r.x + r.width + 8), (int)r.y - 1, 10, { 200, 200, 210, 255 });
     }
     {                                                             // graphics quality row: Low / High / Ultra
         Rectangle r = VolBar(4, y);
         const bool sel = volSel == 4;
-        DrawText("Graphics", (int)r.x - 12 - MeasureText("Graphics", 10), (int)r.y - 1, 10, sel ? Color{ 255, 230, 160, 255 } : Color{ 170, 170, 180, 255 });
+        ui::Text("Graphics", (int)r.x - 12 - ui::Measure("Graphics", 10), (int)r.y - 1, 10, sel ? Color{ 255, 230, 160, 255 } : Color{ 170, 170, 180, 255 });
         const char* q[3] = { "Low", "High", "Ultra" };
         for (int i = 0; i < 3; ++i) {
             Rectangle c = { r.x + i * r.width / 3 + 1, r.y - 2, r.width / 3 - 2, r.height + 4 };
             DrawRectangleRec(c, i == gfxQuality ? (sel ? Color{ 150, 200, 255, 255 } : Color{ 100, 140, 200, 255 }) : Color{ 40, 40, 50, 220 });
-            DrawText(q[i], (int)(c.x + c.width / 2 - MeasureText(q[i], 10) / 2.0f), (int)c.y + 1, 10, i == gfxQuality ? Color{ 20, 24, 34, 255 } : Color{ 170, 170, 180, 255 });
+            ui::Text(q[i], (int)(c.x + c.width / 2 - ui::Measure(q[i], 10) / 2.0f), (int)c.y + 1, 10, i == gfxQuality ? Color{ 20, 24, 34, 255 } : Color{ 170, 170, 180, 255 });
         }
         if (sel) DrawRectangleLinesEx({ r.x - 2, r.y - 4, r.width + 4, r.height + 8 }, 1, { 255, 230, 160, 255 });
         const char* qd[3] = { "fastest", "sharp", "sharpest" };
-        DrawText(qd[gfxQuality], (int)(r.x + r.width + 8), (int)r.y - 1, 10, { 200, 200, 210, 255 });
+        ui::Text(qd[gfxQuality], (int)(r.x + r.width + 8), (int)r.y - 1, 10, { 200, 200, 210, 255 });
     }
     const char* modes[]={"Windowed","Fullscreen","Borderless"};
     for(int i=5;i<=6;++i) {
@@ -531,16 +531,16 @@ void Game::DrawVolumeMenu(float y) {
         const bool full=displayMode!=DisplayMode::Windowed;
         const int rw=full && fullWidth>0 ? std::min(fullWidth,GetScreenWidth()) : GetScreenWidth(), rh=full && fullHeight>0 ? std::min(fullHeight,GetScreenHeight()) : GetScreenHeight();
         const char* value=i==5 ? modes[(int)displayMode] : TextFormat("%d x %d%s",rw,rh,full && rw==GetScreenWidth() && rh==GetScreenHeight() ? "  (native)" : "");
-        DrawText(label,(int)r.x-12-MeasureText(label,10),(int)r.y-1,10,ink);
+        ui::Text(label,(int)r.x-12-ui::Measure(label,10),(int)r.y-1,10,ink);
         DrawRectangleRec({r.x,r.y-2,r.width,r.height+4},{40,40,50,220});
-        DrawText(value,(int)(r.x+(r.width-MeasureText(value,10))/2),(int)r.y-1,10,ink);
-        if(desktop) DrawText("Desktop",(int)(r.x+r.width+8),(int)r.y-1,10,GRAY);
+        ui::Text(value,(int)(r.x+(r.width-ui::Measure(value,10))/2),(int)r.y-1,10,ink);
+        if(desktop) ui::Text("Desktop",(int)(r.x+r.width+8),(int)r.y-1,10,GRAY);
         else {
-            DrawText("<",(int)r.x+4,(int)r.y-1,10,ink);
-            DrawText(">",(int)(r.x+r.width-12),(int)r.y-1,10,ink);
+            ui::Text("<",(int)r.x+4,(int)r.y-1,10,ink);
+            ui::Text(">",(int)(r.x+r.width-12),(int)r.y-1,10,ink);
         }
         if(i==volSel) DrawRectangleLinesEx({r.x-2,r.y-4,r.width+4,r.height+8},1,ink);
     }
     const char* hint = "UP/DOWN choose    LEFT/RIGHT adjust    M mute    F11 toggle window";
-    DrawText(hint, VW / 2 - MeasureText(hint, 10) / 2, (int)y + 123, 10, { 140, 140, 150, 255 });
+    ui::Text(hint, VW / 2 - ui::Measure(hint, 10) / 2, (int)y + 123, 10, { 140, 140, 150, 255 });
 }

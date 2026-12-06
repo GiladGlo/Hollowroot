@@ -26,12 +26,12 @@ static void LoadingFrame(const char* step, float k) {
     Camera2D c{}; c.offset = { ox, oy }; c.zoom = s;
     BeginMode2D(c);
     DrawRectangleGradientV(0, 0, VW, VH, { 16, 22, 18, 255 }, { 8, 8, 12, 255 });
-    DrawText("HOLLOWROOT", VW / 2 - MeasureText("HOLLOWROOT", 40) / 2, 120, 40, { 255, 230, 160, 255 });
+    ui::Text("HOLLOWROOT", VW / 2 - ui::Measure("HOLLOWROOT", 40) / 2, 120, 40, { 255, 230, 160, 255 });
     const int bw = 240, bx = VW / 2 - bw / 2, by = 190;
     DrawRectangle(bx, by, bw, 6, { 36, 34, 42, 255 });
     DrawRectangleGradientH(bx, by, (int)(bw * std::clamp(k, 0.0f, 1.0f)), 6, { 120, 90, 40, 255 }, { 255, 210, 110, 255 });
     DrawRectangleLines(bx - 1, by - 1, bw + 2, 8, { 120, 96, 60, 255 });
-    DrawText(step, VW / 2 - MeasureText(step, 10) / 2, by + 14, 10, { 170, 166, 160, 255 });
+    ui::Text(step, VW / 2 - ui::Measure(step, 10) / 2, by + 14, 10, { 170, 166, 160, 255 });
     EndMode2D();
     if (gLoadShot && k > 0.7f) {
         rlDrawRenderBatchActive();
@@ -191,6 +191,7 @@ int main(int argc, char** argv) {
     InitWindow(winW, winH, "Hollowroot");
     SetExitKey(KEY_NULL);
     for (int i = 1; i < argc; ++i) if (std::strcmp(argv[i], "--loadshot") == 0) gLoadShot = true;
+    ui::Load();                                                     // fonts first: the loading screen uses them
     LoadingFrame("Waking the forest...", 0.05f);
 #ifdef _WIN32
     ApplyWindowIcon(GetWindowHandle());
@@ -273,6 +274,7 @@ int main(int argc, char** argv) {
     for (int i = 1; i < argc; ++i) if (std::strcmp(argv[i], "--bowwalk") == 0) { game.debugHoldBow = true; game.debugWalk = true; }   // walk right with the bow drawn
     for (int i = 1; i + 1 < argc; ++i) if (std::strcmp(argv[i], "--pause") == 0) game.DebugPause(std::atoi(argv[i + 1]));   // 0 pause menu, 1 title sound options
     for (int i = 1; i < argc; ++i) if (std::strcmp(argv[i], "--swapkeys") == 0) game.DebugSwapKeys();
+    for (int i = 1; i + 1 < argc; ++i) if (std::strcmp(argv[i], "--console") == 0) { game.consoleOpen = true; game.RunCommand(argv[i + 1]); game.consoleOpen = true; }   // test: open the console and run a command
     for (int i = 1; i < argc; ++i) if (std::strcmp(argv[i], "--atstart") == 0) game.DebugAtStart();   // stand at the depth's start (left edge)
     for (int i = 1; i + 1 < argc; ++i) if (std::strcmp(argv[i], "--gear") == 0) game.DebugGear(std::atoi(argv[i + 1]));     // fill the gear + N bag items (9+: rare + a legendary)
     for (int i = 1; i + 1 < argc; ++i) if (std::strcmp(argv[i], "--loot") == 0) game.DebugLoot(std::atoi(argv[i + 1]));     // N gear drops ahead
@@ -339,8 +341,9 @@ int main(int argc, char** argv) {
         else if (shotBow && bowShots == 1 && game.ArrowJustFlying()) { renderer.shotPath = "bow_flight.png"; bowShots = 2; }
         std::string seqName;
         if (seqStep > 0 && ++seqFrame >= seqStart && (seqFrame - seqStart) % seqStep == 0) { seqName = TextFormat("seq_%03d.png", seqN++); renderer.shotPath = seqName.c_str(); }
-        static std::string userShot;                      // F12: full-resolution screenshot (screenshot_NNN.png next to the exe)
-        if (IsKeyPressed(KEY_F12)) {
+        static std::string userShot;                      // console /shot: full-resolution screenshot (screenshot_NNN.png next to the exe)
+        if (game.reqShot) {
+            game.reqShot = false;
             for (int k = 0; k < 1000; ++k) { userShot = TextFormat("screenshot_%03d.png", k); if (!FileExists(userShot.c_str())) break; }
             renderer.shotPath = userShot.c_str();
         }

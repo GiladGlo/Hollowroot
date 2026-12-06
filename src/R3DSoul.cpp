@@ -160,9 +160,9 @@ void Renderer::DrawSoulText(const Game& g, float s, float offX, float offY) {
     const float alpha = std::min(1.0f, tt * 3) * (1 - std::clamp((t - 3.8f) / 0.8f, 0.0f, 1.0f));
     Vector2 v = GetWorldToScreenEx(W(g.remains.x, g.remains.y - 52, -0.9f), cam, curW, curH);
     v = { (v.x - offX) / s, (v.y - offY) / s - 4 * std::min(1.0f, tt) };
-    const int full = MeasureText(line, 10), x = (int)v.x - full / 2, y = (int)v.y;
+    const int full = ui::Measure(line, 11, ui::Whisper), x = (int)v.x - full / 2, y = (int)v.y;
     const unsigned char a = (unsigned char)(255 * alpha);
     for (int dx = -1; dx <= 1; ++dx) for (int dy = -1; dy <= 1; ++dy)
-        if (dx || dy) DrawText(shown.c_str(), x + dx, y + dy, 10, { 60, 110, 200, (unsigned char)(70 * alpha) });   // ghostly glow
-    DrawText(shown.c_str(), x, y, 10, { 205, 230, 255, a });
+        if (dx || dy) ui::Text(shown.c_str(), x + dx, y + dy, 11, { 60, 110, 200, (unsigned char)(70 * alpha) }, ui::Whisper);   // ghostly glow
+    ui::Text(shown.c_str(), x, y, 11, { 205, 230, 255, a }, ui::Whisper);
 }

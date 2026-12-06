@@ -63,7 +63,7 @@ int Capture() {
     while (k) k = GetKeyPressed();                               // drain the queue
     return first;
 }
-bool Reserved(int c) { return c == KEY_ESCAPE || (c >= KEY_F1 && c <= KEY_F12); }
+bool Reserved(int c) { return c == KEY_ESCAPE || c == KEY_GRAVE || c == KEY_F11; }   // Esc, the console key, full screen
 
 std::string Serialize() {
     std::string s;

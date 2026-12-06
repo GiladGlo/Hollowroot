@@ -5,6 +5,7 @@
 #include "Skills.h"
 #include "World.h"
 #include "raylib.h"
+#include "UiFont.h"
 #include "HollowKingAnimation.h"
 #include <string>
 #include <algorithm>
@@ -309,6 +310,19 @@ public:
     }
     void DebugCast(int sp) { pl.spellCd[sp] = 0; pl.mana = pl.st.MaxMana(); CastSpell(sp); }
     bool allSpells = false, debugHoldBow = false, debugWalk = false;
+    // ---- debug console (~): typed commands replace the old F-key debug shortcuts (GameConsole.cpp)
+    bool consoleOpen = false, showFps = false;
+    std::string conInput;
+    std::vector<std::pair<std::string, Color>> conLog;
+    std::vector<std::string> conHist;
+    int conHistIdx = -1;
+    float conBlink = 0;
+    mutable int reqToggle = 0;                            // console -> renderer: 1 painted sprites, 2 3D hero, 4 heat haze
+    bool reqShot = false;                                 // console -> main loop: full-resolution screenshot
+    void ConLog(const std::string& s, Color c = { 220, 220, 220, 255 });
+    void UpdateConsole();
+    void DrawConsole();
+    void RunCommand(const std::string& line);
     bool debugBoosted = false;                             // F9 debug: the +40 attribute points were given this run
     bool TestLedgeGrab();
     bool TestGoblinStep(int step);

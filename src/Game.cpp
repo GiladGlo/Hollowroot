@@ -239,11 +239,13 @@ void Game::Update(float dt) {
         if (before < 7.0f && releaseT >= 7.0f && Blessed()) Notice("Soul's Blessing: +10% XP for the rest of this depth", { 170, 215, 255, 255 });
         if (releaseT > RELEASE_LEN) releaseT = -2;
     }
-    if (IsKeyPressed(KEY_F5)) {                                   // cycle graphics quality
-        gfxQuality = (gfxQuality + 1) % 3; SaveSettings();
-        const char* q[3] = { "Low", "High", "Ultra" };
-        if (state == State::Playing) Notice(TextFormat("Graphics: %s", q[gfxQuality]), { 200, 220, 255, 255 });
+    if (IsKeyPressed(KEY_GRAVE) && !ctlOpen) {                    // ~ opens / closes the debug console
+        consoleOpen = !consoleOpen; conHistIdx = -1;
+        while (GetCharPressed()) {}                                // don't type the ~ itself
+        if (consoleOpen && conLog.empty()) ConLog("Debug console - type /? and press Enter for the list of commands", { 255, 220, 140, 255 });
+        SfxUi(consoleOpen ? "ui_open" : "ui_back", 0.5f);
     }
+    if (consoleOpen) { UpdateConsole(); return; }                 // the game waits while the console is open
     switch (state) {
     case State::Title:
         UpdateMenuCamera(dt);
@@ -262,7 +264,6 @@ void Game::Update(float dt) {
         if (!titleOpts && IsKeyPressed(KEY_K)) { titleCredits = !titleCredits; SfxUi(titleCredits ? "ui_open" : "ui_back", 0.6f); }
         if (titleCredits) { if (IsKeyPressed(KEY_ESCAPE) || IsKeyPressed(KEY_ENTER)) { titleCredits = false; SfxUi("ui_back", 0.6f); } return; }
         if (titleOpts) { UpdateVolumeMenu(); if (IsKeyPressed(KEY_ESCAPE) || (IsKeyPressed(KEY_ENTER) && !IsKeyDown(KEY_LEFT_ALT) && !IsKeyDown(KEY_RIGHT_ALT))) { titleOpts = false; SfxUi("ui_back", 0.6f); } return; }
-        if (IsKeyPressed(KEY_F9)) { DebugJumpRegion(); return; }     // debug: start a run in the Crystal Caves
         if (IsKeyPressed(KEY_ENTER) && !IsKeyDown(KEY_LEFT_ALT) && !IsKeyDown(KEY_RIGHT_ALT)) NewGame();
         else if (IsKeyPressed(KEY_L)) OpenSlots(false);
         else if (IsKeyPressed(KEY_ESCAPE)) { quitAsk = true; quitSel = 1; SfxUi("ui_open", 0.6f); }   // STAY is the default
@@ -336,7 +337,6 @@ void Game::Update(float dt) {
         else if (IsKeyPressed(KEY_L)) OpenSlots(false);
         return;
     case State::Playing:
-        if (IsKeyPressed(KEY_F9)) { DebugJumpRegion(); return; }
         break;
     }
 

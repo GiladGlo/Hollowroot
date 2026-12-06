@@ -545,22 +545,23 @@ void Renderer::DrawHudWorld(Game& g, float s, float offX, float offY) {
         if (std::fabs(l.pos.x - (g.pl.box.x + g.pl.box.w / 2)) > 230 || std::fabs(l.pos.y - g.pl.box.y) > 130 || l.age < 0.4f) continue;
         Vector2 p = ToHud(W(l.pos.x, l.pos.y - 34, 0.25f));
         const std::string n = items::Name(l.it);
-        const int w = MeasureText(n.c_str(), 10);
+        const int w = ui::Measure(n.c_str(), 10);
         DrawRectangle((int)p.x - w / 2 - 3, (int)p.y - 2, w + 6, 13, { 0, 0, 0, 150 });
-        DrawText(n.c_str(), (int)p.x - w / 2, (int)p.y, 10, items::RarityColor(l.it.rarity));
+        ui::Text(n.c_str(), (int)p.x - w / 2, (int)p.y, 10, items::RarityColor(l.it.rarity));
     }
     for (const auto& t : g.texts) {
         Vector2 p = ToHud(W(t.pos.x, t.pos.y, 0.5f));
         Color col = t.col; col.a = (unsigned char)(255 * std::clamp(1.0f - t.t, 0.0f, 1.0f));
-        int w = MeasureText(t.text.c_str(), 10);
-        DrawText(t.text.c_str(), (int)p.x - w / 2 + 1, (int)p.y + 1, 10, { 0, 0, 0, (unsigned char)(col.a * 0.7f) });
-        DrawText(t.text.c_str(), (int)p.x - w / 2, (int)p.y, 10, col);
+        int w = ui::Measure(t.text.c_str(), 10, ui::Number);
+        const Color ol = { 0, 0, 0, (unsigned char)(col.a * 0.75f) };   // bold numbers with a dark outline: readable mid-fight
+        for (int k = 0; k < 4; ++k) ui::Text(t.text.c_str(), (int)p.x - w / 2 + (k == 0 ? 1 : k == 1 ? -1 : 0), (int)p.y + (k == 2 ? 1 : k == 3 ? -1 : 0), 10, ol, ui::Number);
+        ui::Text(t.text.c_str(), (int)p.x - w / 2, (int)p.y, 10, col, ui::Number);
     }
 }
 
 void Renderer::Draw(Game& g) {
     frameDt = GetFrameTime();
-    if (IsKeyPressed(KEY_F3)) useSprites = !useSprites;
+    if (g.reqToggle & 1) { useSprites = !useSprites; g.reqToggle &= ~1; }   // console: /sprites
     if (!built || g.lvl.seed != builtSeed || g.lvl.depth != builtDepth) { Build(g); if (levelHashPath) WriteLevelHash(); }
     UpdateGuardianTurns(g);
     UpdateBridges(g);
@@ -600,7 +601,7 @@ void Renderer::Draw(Game& g) {
     if (p.onGround) runPhase += std::fabs(p.vel.x) * frameDt * 0.055f;
     bridgeActorOffset=playerBridgeOffset;
     if (g.state != State::Title) UpdateCape(g);
-    if (IsKeyPressed(KEY_F4)) useHero = !useHero;
+    if (g.reqToggle & 2) { useHero = !useHero; g.reqToggle &= ~2; }         // console: /hero
     if (heroOk && useHero && g.state != State::Title) UpdateHero(g);
     bridgeActorOffset={};
     if (useHero) UpdateCreatures(g);
@@ -701,7 +702,7 @@ void Renderer::Draw(Game& g) {
             for (const auto& b : g.bolts) AddHaze(W(b.pos.x, b.pos.y - 6, 0.25f), 0.6f, 0.6f);
             for (const auto& e : g.enemies) if (e.burnT > 0) AddHaze(W(e.box.x + e.box.w / 2, e.box.y - 4, 0), 0.6f, 0.4f);
         }
-        if (IsKeyPressed(KEY_F6)) rtFx = !rtFx;
+        if (g.reqToggle & 4) { rtFx = !rtFx; g.reqToggle &= ~4; }          // console: /haze
         int rt = rtFx ? 1 : 0;
         U("rtOn", &rt, SHADER_UNIFORM_INT);
         float fa = frostFlash * frostFlash;
@@ -744,6 +745,7 @@ void Renderer::Draw(Game& g) {
     BeginMode2D(hud);
     DrawHudWorld(g, s, offX, offY);
     g.DrawOverlay();
+    g.DrawConsole();
     if (g.state==State::Playing) g.DrawKingHud(kingBar);
     EndMode2D();
     if (view) {                                                   // the game picture onto the screen: stretched (Fullscreen) or centred 1:1 (Borderless)

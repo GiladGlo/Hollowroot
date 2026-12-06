@@ -7,8 +7,8 @@ namespace {
 const Color GEAR_GOLD = { 214, 176, 104, 255 }, GOLD_DIM = { 120, 96, 60, 255 }, TEXT = { 226, 222, 210, 255 }, MUTE = { 150, 146, 150, 255 };
 const Color BRANCH_COL[3] = { { 235, 110, 90, 255 }, { 120, 220, 120, 255 }, { 120, 170, 255, 255 } };
 std::string FitRow(std::string text,int width) {
-    if(MeasureText(text.c_str(),10)<=width)return text;
-    while(!text.empty() && MeasureText((text+"...").c_str(),10)>width)text.pop_back();
+    if(ui::Measure(text.c_str(),10)<=width)return text;
+    while(!text.empty() && ui::Measure((text+"...").c_str(),10)>width)text.pop_back();
     return text+"...";
 }
 struct DetailLine { std::string text; Color color; int indent; };
@@ -19,7 +19,7 @@ std::vector<DetailLine> ItemDetail(const Item& item,const Item* equipped,int wid
         for(size_t pos=0;pos<text.size();) {
             auto end=text.find(' ',pos);
             auto word=text.substr(pos,end-pos);
-            if(!line.empty() && MeasureText((line+" "+word).c_str(),10)>width-indent) {
+            if(!line.empty() && ui::Measure((line+" "+word).c_str(),10)>width-indent) {
                 out.push_back({line,color,indent}); line.clear();
             }
             if(!line.empty())line+=" ";
@@ -47,11 +47,11 @@ Rectangle GearPageButton(){return {(float)CP_X+502,(float)CP_Y+CP_H-46,58,18};}
 // draws word-wrapped text, returns the height used
 int Wrap(const std::string& s, int x, int y, int w, Color c) {
     std::string line, word; int h = 0;
-    auto Flush = [&]() { if (!line.empty()) { DrawText(line.c_str(), x, y + h, 10, c); h += 12; line.clear(); } };
+    auto Flush = [&]() { if (!line.empty()) { ui::Text(line.c_str(), x, y + h, 10, c); h += 12; line.clear(); } };
     for (size_t i = 0; i <= s.size(); ++i) {
         if (i == s.size() || s[i] == ' ') {
             std::string t = line.empty() ? word : line + " " + word;
-            if (MeasureText(t.c_str(), 10) > w && !line.empty()) { Flush(); line = word; } else line = t;
+            if (ui::Measure(t.c_str(), 10) > w && !line.empty()) { Flush(); line = word; } else line = t;
             word.clear();
         } else word += s[i];
     }
@@ -59,8 +59,8 @@ int Wrap(const std::string& s, int x, int y, int w, Color c) {
     return h;
 }
 void Section(const char* t, float x, float y, float w) {
-    DrawText(t, (int)x, (int)y, 10, GEAR_GOLD);
-    float tx = x + MeasureText(t, 10) + 6;
+    ui::Text(t, (int)x, (int)y, 10, GEAR_GOLD);
+    float tx = x + ui::Measure(t, 10) + 6;
     DrawLineEx({ tx, y + 5 }, { x + w, y + 5 }, 1, GOLD_DIM);
 }
 // painted icons: assets/icons/<slot>_<tier>.png (tools/icons/make_item_icons.py, or ChatGPT art with the same names)
@@ -153,15 +153,15 @@ void Game::DrawGearTab() {
         Rectangle row = { r.x, r.y + 6, r.width, r.height };
         if (sel) DrawRectangleRec(row, { 60, 50, 34, 120 });
         Cell({ row.x, row.y, 26, 26 }, it, sel, sel, s);
-        DrawText(SlotName(s), (int)row.x + 32, (int)row.y + 2, 10, MUTE);
-        if (it.Empty()) DrawText(s == SL_SWORD ? "your old sword" : s == SL_BOW ? "your old bow" : "-", (int)row.x + 32, (int)row.y + 14, 10, { 100, 98, 108, 255 });
+        ui::Text(SlotName(s), (int)row.x + 32, (int)row.y + 2, 10, MUTE);
+        if (it.Empty()) ui::Text(s == SL_SWORD ? "your old sword" : s == SL_BOW ? "your old bow" : "-", (int)row.x + 32, (int)row.y + 14, 10, { 100, 98, 108, 255 });
         else {
             std::string n = FitRow(Name(it),(int)row.width-36);
-            DrawText(n.c_str(), (int)row.x + 32, (int)row.y + 14, 10, RarityColor(it.rarity));
+            ui::Text(n.c_str(), (int)row.x + 32, (int)row.y + 14, 10, RarityColor(it.rarity));
             std::vector<std::string> ls = Lines(it);
             if (!ls.empty() && ls[0][0] != '*') {
-                auto stat=FitRow(ls[0],(int)row.width-44-MeasureText(SlotName(s),10));
-                DrawText(stat.c_str(),(int)(row.x+row.width)-MeasureText(stat.c_str(),10)-4,(int)row.y+2,10,TEXT);
+                auto stat=FitRow(ls[0],(int)row.width-44-ui::Measure(SlotName(s),10));
+                ui::Text(stat.c_str(),(int)(row.x+row.width)-ui::Measure(stat.c_str(),10)-4,(int)row.y+2,10,TEXT);
             }
         }
     }
@@ -177,7 +177,7 @@ void Game::DrawGearTab() {
     }
     // ---- codex of legendaries
     int found = 0; for (int k = 0; k < NGEAR; ++k) found += (codex >> k) & 1;
-    DrawText(TextFormat("LEGENDARIES FOUND  %d / %d", found, NGEAR), (int)BX, CP_Y + 110, 10, GEAR_GOLD);
+    ui::Text(TextFormat("LEGENDARIES FOUND  %d / %d", found, NGEAR), (int)BX, CP_Y + 110, 10, GEAR_GOLD);
     for (int k = 0; k < NGEAR; ++k) {
         const bool got = (codex >> k) & 1;
         if (got) DrawCircleGradient((int)(BX + 170 + k * 14), CP_Y + 115, 8, { 255, 130, 40, 110 }, { 255, 130, 40, 0 });
@@ -189,7 +189,7 @@ void Game::DrawGearTab() {
     const float TY = (float)CP_Y + 136, HW = (BW - 12) / 2;
     if (sel && !sel->Empty()) {
         const bool fromBag = gearSel >= NGEAR;
-        DrawText(fromBag ? "SELECTED" : "EQUIPPED", (int)BX, (int)TY, 10, GOLD_DIM);
+        ui::Text(fromBag ? "SELECTED" : "EQUIPPED", (int)BX, (int)TY, 10, GOLD_DIM);
         const auto selected=ItemDetail(*sel,fromBag?&pl.gear[sel->slot]:nullptr,(int)(fromBag?HW:BW));
         const auto equipped=fromBag?ItemDetail(pl.gear[sel->slot],nullptr,(int)HW):std::vector<DetailLine>{};
         const int perPage=(int)(GearBtn(0).y-4-(TY+14))/12;
@@ -199,18 +199,18 @@ void Game::DrawGearTab() {
             for(int j=0;j<perPage;++j){
                 int i=gearDetailPage*perPage+j;
                 if(i>=(int)lines.size())break;
-                DrawText(lines[i].text.c_str(),(int)x+lines[i].indent,(int)TY+14+12*j,10,lines[i].color);
+                ui::Text(lines[i].text.c_str(),(int)x+lines[i].indent,(int)TY+14+12*j,10,lines[i].color);
             }
         };
         drawLines(selected,BX);
         if(gearDetailPages>1){
             Rectangle b=GearPageButton();
             DrawRectangleLinesEx(b,1,GOLD_DIM);
-            DrawText(TextFormat("%d/%d >",gearDetailPage+1,gearDetailPages),(int)b.x+8,(int)b.y+4,10,GEAR_GOLD);
+            ui::Text(TextFormat("%d/%d >",gearDetailPage+1,gearDetailPages),(int)b.x+8,(int)b.y+4,10,GEAR_GOLD);
         }
         if (fromBag) {
             DrawLineEx({ BX + HW + 6, TY }, { BX + HW + 6, (float)CP_Y + CP_H - 28 }, 1, { 60, 52, 44, 255 });
-            DrawText("EQUIPPED NOW", (int)(BX + HW + 12), (int)TY, 10, GOLD_DIM);
+            ui::Text("EQUIPPED NOW", (int)(BX + HW + 12), (int)TY, 10, GOLD_DIM);
             drawLines(equipped,BX+HW+12);
         }
         const Vector2 mm = VMouse();
@@ -220,7 +220,7 @@ void Game::DrawGearTab() {
             DrawRectangleRounded(b, 0.3f, 6, hv ? Color{ (unsigned char)(c.r / 3), (unsigned char)(c.g / 3), (unsigned char)(c.b / 3), 255 } : Color{ 36, 34, 42, 255 });
             DrawRectangleRoundedLinesEx(b, 0.3f, 6, 1, c);
             KeyCap(b.x + 3, b.y + 2.5f, key, true);
-            DrawText(label, (int)b.x + 22, (int)b.y + 5, 10, c);
+            ui::Text(label, (int)b.x + 22, (int)b.y + 5, 10, c);
         };
         Btn(0, "E", fromBag ? "EQUIP" : "TAKE OFF", { 130, 235, 140, 255 });
         if (fromBag) Btn(1, "X", "SALVAGE", { 235, 150, 110, 255 });
@@ -230,7 +230,7 @@ void Game::DrawGearTab() {
         for (int r = 0; r < NRARITY; ++r) {                       // one line per rarity, colour swatch in front
             const int y = (int)TY + h + 10 + r * 15;
             DrawRectangle((int)BX, y + 2, 14, 6, RarityColor(r));
-            DrawText(rn[r], (int)BX + 22, y, 10, RarityColor(r));
+            ui::Text(rn[r], (int)BX + 22, y, 10, RarityColor(r));
         }
     }
 }
@@ -266,13 +266,13 @@ void Game::DrawSkillTab() {
         const float x = (float)(CP_X + 14 + b * 186);
         const Color bc = BRANCH_COL[b];
         const int spent = skills::Spent(pl.tree, b, sr);
-        DrawText(skills::BRANCH_NAME[b], (int)x, CP_Y + 44, 10, bc);
+        ui::Text(skills::BRANCH_NAME[b], (int)x, CP_Y + 44, 10, bc);
         const char* sp = TextFormat("%d pts", spent);
-        DrawText(sp, (int)(x + 172 - MeasureText(sp, 10)), CP_Y + 44, 10, MUTE);
+        ui::Text(sp, (int)(x + 172 - ui::Measure(sp, 10)), CP_Y + 44, 10, MUTE);
         DrawLineEx({ x, (float)CP_Y + 57 }, { x + 172, (float)CP_Y + 57 }, 1, { bc.r, bc.g, bc.b, 120 });
         for (int t = 0; t < 4; ++t) {
             const bool open = spent >= skills::TIER_REQ[t];
-            if (!open) DrawText(TextFormat("needs %d", skills::TIER_REQ[t]), (int)x + 64, CP_Y + 62 + t * 52, 10, { 110, 104, 112, 255 });
+            if (!open) ui::Text(TextFormat("needs %d", skills::TIER_REQ[t]), (int)x + 64, CP_Y + 62 + t * 52, 10, { 110, 104, 112, 255 });
             else if (t > 0) DrawLineEx({ x + 86, (float)CP_Y + 60 + t * 52 }, { x + 86, (float)CP_Y + 70 + t * 52 }, 1, { bc.r, bc.g, bc.b, 90 });
         }
         for (int k = 0; k < 8; ++k) {
@@ -286,7 +286,7 @@ void Game::DrawSkillTab() {
             if (rk > 0) DrawRectangleGradientV((int)r.x, (int)r.y, (int)r.width, (int)r.height, { bc.r, bc.g, bc.b, 60 }, { bc.r, bc.g, bc.b, 8 });
             DrawRectangleLinesEx(r, sel ? 1.5f : 1.0f, sel ? bc : rk > 0 ? Color{ (unsigned char)(bc.r * 0.7f), (unsigned char)(bc.g * 0.7f), (unsigned char)(bc.b * 0.7f), 255 } : Color{ 62, 60, 70, 255 });
             if (sel && panelFlash[0] > 0) DrawRectangleRec(r, { 255, 255, 255, (unsigned char)(160 * panelFlash[0] / 0.35f) });
-            DrawText(n.name, (int)r.x + 5, (int)r.y + 5, 10, open ? (rk > 0 ? TEXT : Color{ 190, 186, 190, 255 }) : Color{ 96, 92, 100, 255 });
+            ui::Text(n.name, (int)r.x + 5, (int)r.y + 5, 10, open ? (rk > 0 ? TEXT : Color{ 190, 186, 190, 255 }) : Color{ 96, 92, 100, 255 });
             for (int p = 0; p < n.maxRank; ++p) DrawRectangle((int)r.x + 5 + p * 9, (int)r.y + 26, 7, 5, p < rk ? bc : Color{ 58, 56, 64, 255 });
             if (!open) {                                       // padlock
                 const float lx = r.x + r.width - 11, ly = r.y + 28;
@@ -296,7 +296,7 @@ void Game::DrawSkillTab() {
                 Vector2 pc = { r.x + r.width - 10, r.y + 28 };
                 DrawCircleV(pc, 5 + pulse, { 60, 110, 170, 230 });
                 DrawRectangle((int)pc.x - 3, (int)pc.y - 1, 6, 2, WHITE); DrawRectangle((int)pc.x - 1, (int)pc.y - 3, 2, 6, WHITE);
-            } else if (maxed) DrawText("MAX", (int)(r.x + r.width - MeasureText("MAX", 10) - 5), (int)r.y + 24, 10, bc);
+            } else if (maxed) ui::Text("MAX", (int)(r.x + r.width - ui::Measure("MAX", 10) - 5), (int)r.y + 24, 10, bc);
         }
     }
     // ---- description of the selected node
@@ -305,12 +305,12 @@ void Game::DrawSkillTab() {
         const int y = CP_Y + 282, b = treeSel / 8;
         DrawRectangle(CP_X + 12, y - 4, CP_W - 24, 34, { 28, 26, 34, 255 });
         DrawRectangle(CP_X + 12, y - 4, 3, 34, BRANCH_COL[b]);
-        DrawText(TextFormat("%s  -  rank %d / %d", n.name, pl.tree[treeSel], n.maxRank), CP_X + 22, y, 10, BRANCH_COL[b]);
-        DrawText(n.desc, CP_X + 22, y + 14, 10, TEXT);
+        ui::Text(TextFormat("%s  -  rank %d / %d", n.name, pl.tree[treeSel], n.maxRank), CP_X + 22, y, 10, BRANCH_COL[b]);
+        ui::Text(n.desc, CP_X + 22, y + 14, 10, TEXT);
         const int need = skills::TIER_REQ[skills::TierOf(treeSel)];
         if (!skills::TierOpen(pl.tree, treeSel, 0)) {
             const char* t = TextFormat("Spend %d points in %s to open this tier", need, skills::BRANCH_NAME[b]);
-            DrawText(t, CP_X + CP_W - 16 - MeasureText(t, 10), y, 10, { 220, 140, 120, 255 });
+            ui::Text(t, CP_X + CP_W - 16 - ui::Measure(t, 10), y, 10, { 220, 140, 120, 255 });
         }
     }
 }

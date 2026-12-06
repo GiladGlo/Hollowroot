@@ -31,6 +31,7 @@ if exist assets\sprites xcopy /E /I /Y /Q assets\sprites release\assets\sprites 
 if exist assets\hero xcopy /E /I /Y /Q assets\hero release\assets\hero >nul
 if exist assets\creatures xcopy /E /I /Y /Q assets\creatures release\assets\creatures >nul
 if exist assets\sfx xcopy /E /I /Y /Q assets\sfx release\assets\sfx >nul
+if exist assets\fonts xcopy /E /I /Y /Q assets\fonts release\assets\fonts >nul
 if exist assets\music xcopy /E /I /Y /Q assets\music release\assets\music >nul
 if exist assets\icons xcopy /E /I /Y /Q assets\icons release\assets\icons >nul
 copy /Y CREDITS.md release\CREDITS.md >nul

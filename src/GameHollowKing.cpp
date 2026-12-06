@@ -198,11 +198,11 @@ void Game::DrawKingHud(Texture2D bar) {
         if(hp<1) DrawTexturePro(bar,{128+1912*hp,416,1912*(1-hp),65},{cut,y+h*416/724,x1-cut,h*65/724},{},0,{35,40,55,255});
         for(float k:{.3f,.6f})DrawRectangle(int(x0+(x1-x0)*k),int(y+h*416/724),1,int(h*65/724)+1,{223,201,160,255});
     } else {
-        DrawText("THE HOLLOW KING",250,306,10,{232,214,179,255});DrawRectangle(205,325,230,8,{35,41,52,255});
+        ui::Text("THE HOLLOW KING",250,306,10,{232,214,179,255});DrawRectangle(205,325,230,8,{35,41,52,255});
         DrawRectangle(205,325,int(230*hp),8,{239,126,42,255});for(float k:{.3f,.6f})DrawRectangle(int(205+230*k),325,1,8,{223,201,160,255});
     }
     const char* label=throne.ward?"STONE WARD - DEFEAT THE TWO SENTINELS":throne.phase==3?"ENRAGED":throne.phase==2?"WARD BROKEN":"THRONE TERRACE";
-    DrawText(label,VW/2-MeasureText(label,8)/2,350,8,throne.ward?Color{193,219,247,255}:Color{237,195,139,255});
+    ui::Text(label,VW/2-ui::Measure(label,8)/2,350,8,throne.ward?Color{193,219,247,255}:Color{237,195,139,255});
 }
 
 void Game::DebugKing(int phase) {
