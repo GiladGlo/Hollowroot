@@ -1,4 +1,6 @@
 #include "GameInternal.h"
+#include "raymath.h"
+#include <array>
 
 namespace { constexpr int Floor=20, Left=12, Right=72; constexpr float Ground=Floor*32.f; }
 
@@ -57,7 +59,7 @@ bool Game::DamageHollowKing(Enemy& e,float& dmg) {
 
 void Game::UpdateThrone(float dt) {
     if(!lvl.throneTerrace) return;
-    for(auto& e:enemies)if(e.kind==HollowKing)kinganim::Update(e,dt,throne.death);
+    for(auto& e:enemies)if(e.kind==HollowKing)kinganim::Update(e,dt,throne.death,time,throne.ward);
     if(throne.death>0) { float before=throne.death;throne.death+=dt; pl.invuln=1; throne.marks.clear(); shocks.clear();
         if(before<2.15f && throne.death>=2.15f) {shake=.55f;Sfx("rock_smash",Center(enemies.front().box),1,.4f);Event(EV_LAND,{Center(enemies.front().box).x,Ground},1200);}
         if(throne.death>3.2f && pl.hp>0) { throne.won=true; throne.active=false; state=State::Victory; combatMusic=false; SfxUi("levelup",1,.65f); }
@@ -135,34 +137,31 @@ void Game::UpdateHollowKing(Enemy& e,float dt) {
         e.aiT=(attack==1? .95f:attack==2?1.2f: .95f)/rate; e.bt=e.aiT;
         Sfx(attack==2?"rock_smash":"swing",Center(e.box),.6f,.45f);
     };
-    auto Hit=[&](float reach,float top,float height,float mult) {
-        Box hit{e.facing>0?cx:cx-reach,Ground-top,reach,height};
-        if(Overlap(hit,pl.box) && pl.rollT<=0) DamagePlayer(e.dmg*mult,float(e.facing));
-    };
+    const float startX=e.box.x;
+    const auto attackState=e.ai;
+    const float remaining=e.aiT;
+    const float duration=e.bt;
+    const bool swinging=attackState==Enemy::Strike || attackState==Enemy::Lunge;
+    const float progress=std::clamp(1.f-remaining/std::max(.01f,duration),0.f,1.f);
     if(e.ai==Enemy::Windup) {
         e.vel.x=0;
         if(e.aiT<=0) {
             e.dealtHit=false;
-            if(e.bstate==3) {e.ai=Enemy::Lunge;e.aiT=e.bt=1.6f/rate;e.vel.x=e.facing*(rage?240.f:180.f);}
+            e.kingMotion.slamImpact=false;
+            if(e.bstate==3) {e.ai=Enemy::Lunge;e.aiT=e.bt=1.6f/rate;e.vel.x=e.facing*(rage?240.f:180.f)*.10f;}
             else if(e.bstate==4) {e.ai=Enemy::Recover;e.aiT=e.bt=.75f/rate;}
             else {e.ai=Enemy::Strike;e.aiT=e.bt=(e.bstate==2?.44f:.38f)/rate;}
         }
     } else if(e.ai==Enemy::Strike) {
         e.vel.x=0;
-        if(!e.dealtHit && e.aiT<=e.bt*.15f) {
-            e.dealtHit=true;
-            if(e.bstate==1) { Hit(155,65,62,1);Sfx("swing",Center(e.box),1,.4f); }
-            if(e.bstate==2) {
-                    Hit(105,130,140,1.35f);
-                    Shock w;w.pos={cx+e.facing*65,Ground};w.speed=rage?350.f:280.f;w.dmg=22;w.life=3;
-                    w.dir=-1;shocks.push_back(w);w.dir=1;shocks.push_back(w);
-                    Sfx("explode_big",w.pos,1,.45f);Event(EV_LAND,w.pos,1500);shake=.4f;
-            }
-        }
+        if(e.bstate==1 && remaining<=duration*kinganim::SweepHitRemaining &&
+           remaining+dt>duration*kinganim::SweepHitRemaining)Sfx("swing",Center(e.box),1,.4f);
         if(e.aiT<=0) {e.ai=Enemy::Recover;e.aiT=e.bt=(e.bstate==2?1.05f:.7f)/rate;}
     } else if(e.ai==Enemy::Lunge) {
-        e.vel.x=e.facing*(rage?240.f:180.f);
-        if(!e.dealtHit && Overlap({e.box.x-15,e.box.y+15,e.box.w+30,e.box.h-15},pl.box) && pl.rollT<=0) {DamagePlayer(e.dmg*1.1f,float(e.facing));e.dealtHit=true;}
+        // Push off and brake over the first and last portions of the committed lunge.
+        const float push=.10f+.90f*kinganim::Ease(progress/.15f);
+        const float brake=kinganim::Ease((1.f-progress)/.18f);
+        e.vel.x=e.facing*(rage?240.f:180.f)*push*brake;
         if(e.aiT<=0 || e.box.x< (Left+4)*32 || e.box.x>(Right-4)*32) {e.ai=Enemy::Recover;e.aiT=e.bt=.85f/rate;e.vel.x=0;}
     } else if(e.ai==Enemy::Recover) {
         e.vel.x=0;
@@ -173,13 +172,82 @@ void Game::UpdateHollowKing(Enemy& e,float dt) {
     } else {
         if(adx>25)e.facing=dx<0?-1:1;
         e.bcd-=dt;
-        const bool turned=std::fabs(kinganim::AngleDelta(e.kingMotion.yaw,e.facing>0?-.48f:PI+.48f))<.12f;
-        e.vel.x=turned && adx>95?e.facing*e.speed*rate:0;
+        const bool turned=e.kingMotion.pivot.duration==0 &&
+            std::fabs(kinganim::AngleDelta(e.kingMotion.yaw,kinganim::FacingYaw(e.facing)))<.12f;
+        const float approach=std::clamp((adx-95.f)/28.f,0.f,1.f);
+        const float targetSpeed=turned?e.facing*e.speed*rate*approach:0.f;
+        const float speedStep=420.f*dt;
+        e.vel.x+=std::clamp(targetSpeed-e.vel.x,-speedStep,speedStep);
         if(turned && e.bcd<=0) { const int attack=throne.attack++%3; Wind(attack==2 || adx>300?3:attack==0?1:2); }
     }
     e.vel.y=std::min(e.vel.y+GRAVITY*dt,MAX_FALL);
     world::MoveAndCollide(lvl,e.box,e.vel,dt,e.onGround,false);
     e.box.x=std::clamp(e.box.x,(Left+4)*32.f,(Right-4)*32.f-e.box.w);
+    if((attackState==Enemy::Patrol || attackState==Enemy::Chase) && e.onGround)
+        e.kingMotion.walkDistance+=std::fabs(e.box.x-startX);
+    if(!swinging || (e.dealtHit && (e.bstate!=2 || e.kingMotion.slamImpact)))return;
+
+    // Test the visible blade between simulation ticks. The arena is 2.5D,
+    // so use its projection onto the same plane as the player's hurtbox.
+    const float activeFrom=e.bstate==3?.12f:.26f;
+    const float activeUntil=e.bstate==3?.83f:1.f;
+    const float priorProgress=std::clamp(progress-dt/std::max(.01f,duration),0.f,1.f);
+    const Matrix facing=MatrixRotateY(e.kingMotion.yaw);
+    auto Blade=[&](float t,float x){
+        Enemy sample=e;
+        sample.ai=attackState;
+        sample.bt=duration;
+        sample.aiT=duration*(1.f-t);
+        const Matrix sword=kinganim::EncounterRig(sample,0,false,time).sword;
+        auto project=[&](float along){
+            const Vector3 point=Vector3Transform(Vector3Transform({0,along,0},sword),facing);
+            return Vec{x+e.box.w*.5f+point.x*world::TILE,e.box.y+e.box.h-point.y*world::TILE};
+        };
+        return std::array{project(.18f),project(2.55f)};
+    };
+    if(!e.dealtHit && pl.rollT<=0 && progress>=activeFrom && priorProgress<=activeUntil) {
+        const float first=std::max(priorProgress,activeFrom);
+        const float last=std::min(progress,activeUntil);
+        for(int i=0;i<=4 && !e.dealtHit;++i) {
+            const float t=Lerp(first,last,i/4.f);
+            const float fraction=progress>priorProgress?(t-priorProgress)/(progress-priorProgress):1.f;
+            const float x=Lerp(startX,e.box.x,fraction);
+            const auto [base,tip]=Blade(t,x);
+            float enter=0,leave=1;
+            auto Axis=[&](float from,float to,float lo,float hi) {
+                const float d=to-from;
+                if(std::fabs(d)<.001f)return from>=lo && from<=hi;
+                float near=(lo-from)/d,far=(hi-from)/d;
+                if(near>far)std::swap(near,far);
+                enter=std::max(enter,near);
+                leave=std::min(leave,far);
+                return enter<=leave;
+            };
+            constexpr float bladePadding=5;
+            if(Axis(base.x,tip.x,pl.box.x-bladePadding,pl.box.x+pl.box.w+bladePadding) &&
+               Axis(base.y,tip.y,pl.box.y-bladePadding,pl.box.y+pl.box.h+bladePadding)) {
+                const float damageScale=e.bstate==2?1.35f:e.bstate==3?1.1f:1.f;
+                DamagePlayer(e.dmg*damageScale,float(e.facing));
+                e.dealtHit=true;
+            }
+        }
+    }
+    if(e.bstate==2 && !e.kingMotion.slamImpact && remaining<=duration*kinganim::SlamHitRemaining) {
+        e.kingMotion.slamImpact=true;
+        Shock wave;
+        wave.pos={Blade(1.f-kinganim::SlamHitRemaining,e.box.x)[1].x,Ground};
+        wave.speed=rage?350.f:280.f;
+        wave.dmg=22;
+        wave.life=3;
+        wave.dir=-1;
+        shocks.push_back(wave);
+        wave.dir=1;
+        shocks.push_back(wave);
+        Sfx("explode_big",wave.pos,1,.45f);
+        Event(EV_LAND,wave.pos,1500);
+        shake=.4f;
+    }
+
 }
 
 void Game::DrawKingHud(Texture2D bar) {
@@ -234,11 +302,29 @@ bool Game::TestHollowKing() {
     // Trigger each attack and assert its distinct gameplay effect.
     auto& e=enemies[0];pl.invuln=0;pl.hp=1000;pl.box={e.box.x-100,Ground-38,18,38};
     e.facing=-1;e.ai=Enemy::Windup;e.bstate=1;e.aiT=0;UpdateHollowKing(e,.01f);ok &=pl.hp==1000 && e.ai==Enemy::Strike;
-    e.aiT=e.bt*.15f;UpdateHollowKing(e,.01f);ok &=pl.hp<1000;
-    float hitHp=pl.hp;pl.invuln=0;UpdateHollowKing(e,.01f);ok &=pl.hp==hitHp;
+    e.aiT=e.bt*.76f;
+    UpdateHollowKing(e,.01f);
+    ok &=pl.hp==1000; // The windup and early part of the swing are harmless.
+    // Put the target on the displayed blade during its active window.
+    e.kingMotion.yaw=PI+.48f;
+    e.aiT=e.bt*.30f;
+    const Matrix sword=kinganim::EncounterRig(e,0,false,time).sword;
+    const Vector3 edge=Vector3Transform(Vector3Transform({0,1.3f,0},sword),MatrixRotateY(e.kingMotion.yaw));
+    pl.box={Center(e.box).x+edge.x*32.f-9,Ground-edge.y*32.f-19,18,38};
+    UpdateHollowKing(e,.01f);
+    ok &=pl.hp<1000;
+    float hitHp=pl.hp;
+    pl.invuln=0;
+    UpdateHollowKing(e,.01f);
+    ok &=pl.hp==hitHp;
+    pl.box={e.box.x-100,Ground-38,18,38};
     shocks.clear();e.ai=Enemy::Windup;e.bstate=2;e.aiT=0;UpdateHollowKing(e,.01f);ok &=shocks.empty();
-    e.aiT=0;UpdateHollowKing(e,.01f);ok &=shocks.size()==2;
+    e.aiT=e.bt*(kinganim::SlamHitRemaining+.05f);UpdateHollowKing(e,.01f);ok &=shocks.empty();
+    e.aiT=e.bt*kinganim::SlamHitRemaining;UpdateHollowKing(e,.01f);ok &=shocks.size()==2;
     e.ai=Enemy::Windup;e.bstate=3;e.aiT=0;UpdateHollowKing(e,.01f);ok &=e.ai==Enemy::Lunge && e.vel.x<0;
+    e.aiT=e.bt*.95f;UpdateHollowKing(e,.01f);float pushSpeed=std::fabs(e.vel.x);
+    e.aiT=e.bt*.50f;UpdateHollowKing(e,.01f);float fullSpeed=std::fabs(e.vel.x);
+    e.aiT=e.bt*.05f;UpdateHollowKing(e,.01f);ok &=pushSpeed<fullSpeed && std::fabs(e.vel.x)<fullSpeed;
     throne.lightning=0;UpdateThrone(.01f);ok &=throne.marks.size()==3;
     pl.invuln=0;pl.rollT=0;float before=pl.hp;UpdateThrone(1.3f);ok &=pl.hp<before;
     DamageEnemy(e,750,false,0);ok &=throne.phase==3;

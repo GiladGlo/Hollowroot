@@ -6,6 +6,8 @@ claude_run/
 Claude outputs/
 *.lnk
 sim_result.txt
+/king_demo_test.txt
+/king_demo_live.txt
 perf.txt
 /*.png
 
@@ -24,3 +26,7 @@ art/music/
 gpu.txt
 audio.txt
 settings.cfg
+
+# Python bytecode
+__pycache__/
+*.py[cod]

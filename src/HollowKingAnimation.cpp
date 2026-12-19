@@ -13,15 +13,15 @@ Pose Mix(Pose a,Pose b,float t) {
     a.lean+=(b.lean-a.lean)*t;a.crouch+=(b.crouch-a.crouch)*t;a.hands+=(b.hands-a.hands)*t;return a;
 }
 Pose Ready(int attack) {
-    if(attack==1)return {{-.25f,2.05f,.58f},55,-.12f,.08f,1};
-    if(attack==2)return {{.65f,2.85f,.50f},25,-.12f,.10f,1};
-    if(attack==3)return {{.8f,1.73f,.50f},-88,.22f,.15f,1};
+    if(attack==1)return {{-.25f,2.05f,.58f},55,-.22f,.13f,1};
+    if(attack==2)return {{.65f,2.85f,.50f},25,-.20f,.14f,1};
+    if(attack==3)return {{.65f,1.85f,.50f},-70,-.12f,.16f,1};
     return {{.60f,2.95f,.50f},-8,-.04f,.04f,1};
 }
 Pose Follow(int attack) {
-    if(attack==1)return {{.80f,1.76f,.58f},-112,.22f,.16f,1};
-    if(attack==2)return {{.78f,1.18f,.50f},-104,.38f,.26f,1};
-    if(attack==3)return {{.85f,1.64f,.50f},-88,.29f,.18f,1};
+    if(attack==1)return {{.80f,1.76f,.58f},-112,.34f,.23f,1};
+    if(attack==2)return {{.78f,1.18f,.50f},-104,.43f,.30f,1};
+    if(attack==3)return {{.85f,1.64f,.50f},-88,.35f,.20f,1};
     return Ready(4);
 }
 // Fixed-length two-bone solve: geometry cannot stretch away from a joint.
@@ -45,23 +45,32 @@ float Front(Vector3 p) {
 }
 }
 
-void Update(Enemy& e,float dt,float death) {
+void Update(Enemy& e,float dt,float death,float time,bool ward) {
     auto& m=e.kingMotion;
     if(m.state!=int(e.ai) || m.attack!=e.bstate) {m.from=m.pose;m.state=int(e.ai);m.attack=e.bstate;}
-    const float goal=e.facing>0?-.48f:PI+.48f;
-    if(!m.initialized) {m.yaw=goal;m.initialized=true;}
-    float turn=AngleDelta(m.yaw,goal),step=std::clamp(turn,-4.8f*dt,4.8f*dt);
-    m.yaw+=step;m.turning=std::min(1.f,std::fabs(turn));
+    UpdateFacing(e,dt,death,time,ward);
     const float speed=std::fabs(e.vel.x)/32.f;
     m.running+=(std::clamp((speed-3.f)/3.f,0.f,1.f)-m.running)*(1-std::exp(-9*dt));
     m.travel+=speed*dt/((1.1f+.62f*m.running)/.62f);
     m.moving+=(std::min(1.f,speed/1.5f)-m.moving)*(1-std::exp(-9*dt));
     Pose target;
     float progress=std::clamp(1-e.aiT/std::max(.01f,e.bt),0.f,1.f);
-    if(e.ai==Enemy::Windup)target=Mix(m.from,Ready(e.bstate),Ease(progress/.72f));
-    else if(e.ai==Enemy::Strike)target=Mix(Ready(e.bstate),Follow(e.bstate),Ease(progress/.70f));
-    else if(e.ai==Enemy::Lunge)target=Follow(3);
-    else if(e.ai==Enemy::Recover)target=Mix(m.from,{},Ease((progress-.20f)/.80f));
+    if(e.ai==Enemy::Windup) {
+        // Load onto the rear leg, then hold the raised sword long enough to read the cut.
+        const float windupEnd=e.bstate==1?.80f:.72f;
+        target=Mix(m.from,Ready(e.bstate),Ease(progress/windupEnd));
+    } else if(e.ai==Enemy::Strike) {
+        // Both cuts accelerate into impact; the slam settles into a deeper crouch.
+        const float arc=e.bstate==1?Ease((progress-.04f)/.78f):
+                        e.bstate==2?Ease((progress-.04f)/.86f):Ease(progress/.70f);
+        target=Mix(Ready(e.bstate),Follow(e.bstate),arc);
+    } else if(e.ai==Enemy::Lunge) {
+        // Drive the sword and torso forward from the drawn-back windup.
+        target=Mix(Ready(3),Follow(3),Ease(progress/.20f));
+    } else if(e.ai==Enemy::Recover) {
+        const float hold=e.bstate==1?.30f:e.bstate==2?.32f:e.bstate==3?.26f:.20f;
+        target=Mix(m.from,{},Ease((progress-hold)/(1.f-hold)));
+    }
     if(death>0) {
         float buckle=Ease(death/.85f),fall=Ease((death-.65f)/1.5f);
         target={{.55f,1.50f,.30f},-96,1.50f*fall,.93f*buckle,0};
@@ -176,5 +185,86 @@ bool Test() {
         if(f==0)planted=x;else ok &=std::fabs(x-planted)<.0001f;
     }
     return ok;
+}
+}
+
+namespace kinganim {
+// Transfer authored humanoid joint directions to the King's larger rigid armor.
+Rig SolveAuthored(const AuthoredJoints& j,const Motion& motion) {
+    Rig r;
+    auto map=[](Vector3 p) {return Vector3{p.z,p.y,-p.x};};
+    const Vector3 torso=map(Vector3Subtract(j.spine,j.pelvis));
+    const float lean=std::clamp(std::atan2(torso.x,std::max(.05f,torso.y)),-.45f,.45f);
+    float hipY=std::clamp(j.pelvis.y*1.52f,1.0f,1.48f);
+    Vector3 turnFoot[2]{};
+    float turnFootYaw[2]{};
+    const auto& turn=motion.pivot;
+    if(turn.duration>0) {
+        const float phase=std::clamp(turn.elapsed/turn.duration,0.f,1.f);
+        const int lead=turn.arc>0?0:1;
+        const Matrix inverseYaw=MatrixRotateY(-motion.yaw);
+        hipY-=.10f*std::sin(PI*phase);
+        for(int i=0;i<2;++i) {
+            const float step=std::clamp(2*phase-(i==lead?0.f:1.f),0.f,1.f);
+            const float blend=Ease(step);
+            auto foot=Vector3Lerp(turn.startFoot[i],turn.endFoot[i],blend);
+            foot.y+=.19f*std::sin(PI*step);
+            turnFoot[i]=Vector3Transform(foot,inverseYaw);
+            turnFootYaw[i]=turn.startYaw+turn.arc*blend-motion.yaw;
+            // Lower the hips to preserve the plant when the stance widens.
+            const float dx=turnFoot[i].x;
+            const float dz=turnFoot[i].z-(i?1.f:-1.f)*.32f;
+            const float reach=std::sqrt(std::max(0.f,1.30f*1.30f-dx*dx-dz*dz));
+            hipY=std::min(hipY,turnFoot[i].y+reach);
+        }
+    }
+    r.body=MatrixMultiply(MatrixMultiply(MatrixTranslate(0,-1.38f,0),MatrixRotateZ(-lean)),MatrixTranslate(0,hipY,0));
+    auto body=[&](Vector3 v){return Vector3Transform(v,r.body);};
+    const Vector3 thigh[2]={j.thighL,j.thighR},calf[2]={j.calfL,j.calfR},foot[2]={j.footL,j.footR};
+    for(int i=0;i<2;++i) {
+        const int side=i?1:-1;
+        r.hip[i]=body({0,1.38f,side*.32f});
+        Vector3 d=Vector3Scale(map(Vector3Subtract(foot[i],thigh[i])),1.50f);
+        r.ankle[i]=turn.duration>0?turnFoot[i]:Vector3Add(r.hip[i],d);
+        r.ankle[i].y=std::max(.26f,r.ankle[i].y);
+        d=Vector3Subtract(r.ankle[i],r.hip[i]);float reach=Vector3Length(d);
+        if(reach>1.30f)r.ankle[i]=Vector3Add(r.hip[i],Vector3Scale(d,1.30f/reach));
+        // Solve a fixed-length knee toward the authored bend direction.
+        Vector3 pole=map(Vector3Subtract(calf[i],thigh[i]));
+        r.knee[i]=Joint(r.hip[i],r.ankle[i],.66f,.66f,pole);
+        r.boot[i]=MatrixMultiply(MatrixMultiply(MatrixTranslate(.08f,-.26f,0),MatrixRotateY(turnFootYaw[i])),
+            MatrixTranslate(r.ankle[i].x,r.ankle[i].y,r.ankle[i].z));
+    }
+    for(int i=0;i<2;++i)r.shoulder[i]=body({0,2.48f,(i?1:-1)*.70f});
+    Vector3 arm=Vector3Scale(map(Vector3Subtract(j.handR,j.upperR)),3.0f);
+    Vector3 grip=Vector3Add(r.shoulder[1],arm);
+    grip.x=std::max(grip.x,.80f);grip.y=std::max(grip.y,.85f);
+    // The authored wrist rotation controls the blade rather than mirroring
+    // its horizontal direction, so the windup can genuinely move behind him.
+    Vector3 direction=map(Vector3RotateByQuaternion({0,-1,0},j.handRotation));
+    // Retain a little depth so an edge-on wrist does not flip the blade.
+    direction.z*=.35f;
+    direction=Vector3Transform(direction,MatrixRotateZ(j.swordTurn));
+    if(Vector3Length(direction)<.05f)direction={1,0,0};
+    direction=Vector3Normalize(direction);
+    // Project the shared hilt into both arms' reachable regions while keeping
+    // the whole blade above the floor.
+    const float minGripY=.08f+2.55f*std::max(0.f,-direction.y)+.61f*std::max(0.f,direction.y)+.25f;
+    for(int pass=0;pass<48;++pass) {
+        for(int i=0;i<2;++i) {
+            const Vector3 target=Vector3Add(grip,Vector3Scale(direction,i?-.10f:-.34f));
+            const Vector3 delta=Vector3Subtract(target,r.shoulder[i]);const float distance=Vector3Length(delta);
+            if(distance>1.76f)grip=Vector3Subtract(grip,Vector3Scale(delta,(distance-1.76f)/distance));
+        }
+        grip.y=std::max(grip.y,minGripY);
+    }
+    Quaternion swordRotation=QuaternionFromVector3ToVector3({0,1,0},direction);
+    r.sword=MatrixMultiply(QuaternionToMatrix(swordRotation),MatrixTranslate(grip.x,grip.y,grip.z));
+    for(int i=0;i<2;++i) {
+        r.hand[i]=Vector3Transform({0,i?-.10f:-.34f,0},r.sword);
+        const Vector3 pole=map(i?Vector3Subtract(j.lowerR,j.upperR):Vector3Subtract(j.lowerL,j.upperL));
+        r.elbow[i]=Joint(r.shoulder[i],r.hand[i],.90f,.90f,pole);
+    }
+    return r;
 }
 }

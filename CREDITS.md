@@ -4,7 +4,7 @@ Hollowroot uses these third-party 3D assets:
 
 | Asset | Author | License | Source |
 |---|---|---|---|
-| Universal Base Characters, Modular Character Outfits – Fantasy (Ranger, Peasant — the goblins and lizard men are built on the base body), Universal Animation Library | Quaternius | CC0 1.0 | https://quaternius.com |
+| Universal Base Characters, Modular Character Outfits – Fantasy (Ranger, Peasant — the goblins and lizard men are built on the base body), Universal Animation Library and Universal Animation Library 2 (Hollow King) | Quaternius | CC0 1.0 | https://quaternius.com |
 | Wolf (Ultimate Animated Animal Pack) | Quaternius | CC0 1.0 | https://poly.pizza/m/P1gU3Qkr9r |
 | Hawk Lp Rigged | Sherkiz | CC BY 4.0 | https://poly.pizza/m/RkN6MEbP6g |
 

@@ -1,11 +1,14 @@
-# Hollowroot (working title) - M0 prototype, 2.5D renderer
+# Hollowroot
 
-Renderer: 3D world on a tilted camera (gameplay on a 2D plane), sun shadows, fog, point lights,
-wind-swayed foliage, bloom + vignette. All meshes are procedural for now (src/Render3D.cpp).
+Hollowroot is a 2.5D action roguelite with procedurally generated levels. Fight with a sword, bow, and spells as you descend through the forest, caves, and ruins to face the Hollow King.
+
+The Hollow King uses authored sword animations and planted turns. His melee attacks check the visible blade's path for contact. Run `Demo-Hollow-King.bat` after building to watch the fight.
+
+Gameplay runs on a 2D plane inside a 3D world with dynamic lighting, fog, and wind-swayed foliage.
 
 C++20 + raylib 5.5 (fetched automatically by CMake). Requires Visual Studio 2022 (C++ workload) + CMake + git.
 
-- Build: double-click `build.bat` -> `build\Release\Hollowroot.exe` (also runs `--selftest`)
+- Build: double-click `build.bat` -> `release\Hollowroot.exe` (builds Debug and Release, runs `--selftest`, and copies runtime assets)
 - `Hollowroot.exe --selftest` : formula + 1,200-level generator checks (headless)
 - `Hollowroot.exe --shot [frame]` : starts next to a wave, saves `shot.png` at that frame (default 150)
 - `--spells` start with all spells learned; `--shot F --cast N` casts spell N (0-3) just before the capture
@@ -24,3 +27,9 @@ Magic: Firebolt (burn + splash), Frost Nova (freeze, then slow; hitting a frozen
 Chain Lightning (jumps between up to 4-5 wolves), Root Snare (holds wolves on the ground in front of you).
 Spells are learned from scrolls: one is hidden on every depth (depth 1: Firebolt, near the start), and wolves
 drop them (elites 35%). Extra scrolls rank a spell up. Intellect raises mana, mana regen and spell damage.
+
+Contributor and AI navigation notes: see [AGENTS.md](AGENTS.md).
+
+The boss animation sources and regeneration command are documented in [art/king-animation/README.md](art/king-animation/README.md).
+
+To update GitHub, review and stage the files you want to publish, then run `push_github.bat` from `main`. It commits staged changes using `tools/commit_msg.txt` and pushes to `origin/main` when the update can fast-forward GitHub's branch.

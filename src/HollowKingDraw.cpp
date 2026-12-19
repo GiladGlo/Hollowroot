@@ -36,7 +36,8 @@ void Renderer::DrawHollowKing(const Game& g,const Enemy& e) {
     const Vector3 feet=W(e.box.x+e.box.w*.5f,e.box.y+e.box.h);
     Matrix root=MatrixMultiply(MatrixRotateY(e.kingMotion.yaw),MatrixTranslate(feet.x,feet.y,feet.z));
     float dying=std::clamp(g.throne.death/2.8f,0.f,1.f);
-    const auto rig=kinganim::Solve(e,g.throne.death,g.time);
+    const bool authored=kinganim::UsesAuthored(g.throne.death,g.throne.ward);
+    const auto rig=kinganim::EncounterRig(e,g.throne.death,g.throne.ward,g.time);
     Matrix body=rig.body,bodyRoot=MatrixMultiply(body,root);
     auto B=[&](Vector3 p){return Vector3Transform(p,body);};
     Color tint=e.hurtT>0?Color{255,223,201,255}:WHITE;
@@ -73,7 +74,7 @@ void Renderer::DrawHollowKing(const Game& g,const Enemy& e) {
         Part(kingModels[0],Link(shoulder,elbow,.35f,.4f,root),Shade(Stone,.8f));
         Part(kingModels[8],At(elbow,{.48f,.35f,.45f},root),tint);
         Part(kingModels[0],Link(elbow,hand,.41f,.41f,root),Stone);
-        float held=(i?1.f:e.kingMotion.pose.hands)*(1-rig.release);
+        float held=(authored?1.f:(i?1.f:e.kingMotion.pose.hands))*(1-rig.release);
         Matrix wrist=At(hand,{1,1,1},root);
         if(held>.95f)wrist=MatrixMultiply(MatrixMultiply(MatrixTranslate(0,i?-.10f:-.34f,0),rig.sword),root);
         Part(kingModels[10],At({0,0,0},{.27f,.23f,.27f},wrist),tint);

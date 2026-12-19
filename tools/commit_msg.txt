@@ -1,4 +1,5 @@
-Hollowroot: 2.5D roguelite side-scroller (raylib, C++20)
+Improve Hollow King combat and planted turns
 
-Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
-Claude-Session: https://claude.ai/code/session_011g5E2cRKbA2DzSComboX5r
+Use authored animation for locomotion and sword attacks, match damage to the
+blade, and add a planted two-step turn. Add boss regression coverage and
+package the boss UI assets in Windows releases.
