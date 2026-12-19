@@ -2,6 +2,16 @@
 
 Hollowroot is a 2.5D action roguelite with procedurally generated levels. Fight with a sword, bow, and spells as you descend through the forest, caves, and ruins to face the Hollow King.
 
+## Download and play
+
+[Download Hollowroot v0.1.0 for Windows x64](https://github.com/GiladGlo/Hollowroot/releases/download/v0.1.0/Hollowroot-v0.1.0-windows-x64.zip)
+
+1. Extract the entire ZIP.
+2. Open the extracted folder and run `Hollowroot.exe`. Keep the `assets` folder beside the executable.
+3. Use **A/D** to move, **Space** to jump, **Q** or **left click** to swing your sword, and **E** or **Shift** to dodge.
+
+## Build from source
+
 The Hollow King uses authored sword animations and planted turns. His melee attacks check the visible blade's path for contact. Run `Demo-Hollow-King.bat` after building to watch the fight.
 
 Gameplay runs on a 2D plane inside a 3D world with dynamic lighting, fog, and wind-swayed foliage.
